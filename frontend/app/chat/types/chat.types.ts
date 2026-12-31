@@ -5,6 +5,14 @@ export interface ToolCall {
   result?: string;
 }
 
+export interface Citation {
+  id: string;
+  source: string;
+  page?: number;
+  excerpt?: string;
+  referenced: boolean;
+}
+
 export interface Message {
   id: string;
   type: "user" | "ai" | "tool";

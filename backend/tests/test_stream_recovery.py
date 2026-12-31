@@ -145,6 +145,47 @@ class ToolRecoveryRegressions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(isinstance(item, ToolMessage) for item in final), 1)
         self.assertNotIn(self.key, self.registry.active)
 
+    async def test_regenerate_removes_the_whole_previous_tool_trace_before_running_again(self):
+        graph = self.build_graph()
+        original = self.user.model_copy(update={"message": "original"})
+        self.assertEqual((await invoke(original, self.request)).content, "previous complete")
+        previous = await self.messages(graph)
+        retry = original.model_copy(update={"message": "ignored retry label", "regenerate": True})
+        self.assertEqual((await invoke(retry, self.request)).content, "previous complete")
+        regenerated = await self.messages(graph)
+        self.assertEqual([type(item) for item in regenerated], [HumanMessage, AIMessage, ToolMessage, AIMessage])
+        self.assertEqual(regenerated[0].id, previous[0].id)
+        self.assertEqual(regenerated[0].content, "original")
+        self.assertTrue(set(item.id for item in previous[1:]).isdisjoint(item.id for item in regenerated[1:]))
+        self.assertEqual(self.tool_attempts, ["get_user_info", "get_user_info"])
+        self.assertNotIn(self.key, self.registry.active)
+
+    async def test_regenerate_rejects_unfinished_tool_work_without_recovery_or_mutation(self):
+        graph = self.build_graph(pause="tool")
+        await self.cancel_stream_at(self.tool_started)
+        before = await self.messages(graph)
+        retry = self.user.model_copy(update={"regenerate": True})
+        for endpoint in (invoke, stream):
+            with self.subTest(endpoint=endpoint.__name__):
+                with self.assertRaises(HTTPException) as raised:
+                    await endpoint(retry, self.request)
+                self.assertEqual(raised.exception.status_code, 409)
+                self.assertEqual(await self.messages(graph), before)
+                self.assertEqual(self.tool_attempts, ["get_user_info"])
+                self.assertNotIn(self.key, self.registry.active)
+
+    async def test_regenerate_cannot_answer_a_pending_human_approval(self):
+        graph = self.build_graph(tool_name="approved_action", approval=True)
+        await graph.ainvoke({"messages": [HumanMessage(content="original")]}, self.config)
+        before = await self.messages(graph)
+        retry = self.user.model_copy(update={"message": "approved", "regenerate": True})
+        with self.assertRaises(HTTPException) as raised:
+            await invoke(retry, self.request)
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertEqual(await self.messages(graph), before)
+        self.assertEqual(self.approvals, [])
+        self.assertTrue(has_interrupt(await graph.aget_state(self.config)))
+
     async def test_committed_tool_result_is_not_executed_again_when_cancelled_model_recovers(self):
         graph = self.build_graph(pause="model")
         await self.cancel_stream_at(self.model_started)

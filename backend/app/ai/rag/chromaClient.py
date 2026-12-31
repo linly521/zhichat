@@ -15,6 +15,10 @@ PROVIDER_KEY = "zhichat_embedding_provider"
 MODEL_KEY = "zhichat_embedding_model"
 
 
+class HandbookNotImportedError(ValueError):
+    """There is no handbook collection yet; listing it may return no rows."""
+
+
 def check_collection(collection) -> None:
     metadata = collection.metadata or {}
     configured = {PROVIDER_KEY: settings.embedding_provider, MODEL_KEY: settings.EMBEDDING_MODEL}
@@ -31,7 +35,7 @@ def check_collection(collection) -> None:
 
 def get_collection(create: bool = False):
     if not create and not settings.CHROMA_PATH.exists():
-        raise ValueError("Import the employee handbook before searching it.")
+        raise HandbookNotImportedError("Import the employee handbook before searching it.")
     client = chromadb.PersistentClient(
         path=str(settings.CHROMA_PATH),
         settings=ChromaSettings(anonymized_telemetry=False),
@@ -40,7 +44,7 @@ def get_collection(create: bool = False):
         collection = client.get_collection(COLLECTION_NAME)
     except chromadb.errors.NotFoundError:
         if not create:
-            raise ValueError("Import the employee handbook before searching it.") from None
+            raise HandbookNotImportedError("Import the employee handbook before searching it.") from None
         collection = client.create_collection(COLLECTION_NAME, metadata={
             PROVIDER_KEY: settings.embedding_provider,
             MODEL_KEY: settings.EMBEDDING_MODEL,

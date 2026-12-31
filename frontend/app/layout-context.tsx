@@ -10,6 +10,7 @@ import {
   loadHistory, loadMessages, loadSessions, saveMessages, saveSession, threadFromPath,
 } from "./chat/storage";
 import { useStreamChat } from "./chat/hooks/useStreamChat";
+import { createResilientStorage } from "./chat/safe-storage";
 
 interface LayoutContextType {
   agentId: string;
@@ -19,6 +20,7 @@ interface LayoutContextType {
   ready: boolean;
   isStreaming: boolean;
   sendMessage: (input: string) => Promise<void>;
+  regenerateMessage: (messageId: string) => Promise<void>;
   cancelStream: () => void;
   newChat: () => void;
   selectAgent: (id: string) => void;
@@ -57,7 +59,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   const mounted = useRef(false);
 
   const storageWarning = useCallback(() => {
-    if (!warned.current) void toast.warning("会话记录未能保存，请检查浏览器存储空间。");
+    if (!warned.current) void toast.warning("浏览器存储不可用，当前会话将暂存在内存中，刷新后可能丢失。");
     warned.current = true;
   }, []);
 
@@ -78,7 +80,6 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         historyRef.current = { ...historyRef.current, [threadId]: saved };
         dirty.current.delete(threadId);
         changed = true;
-        warned.current = false;
       } catch { storageWarning(); }
     }
     if (changed && publish && mounted.current) setHistory(historyRef.current);
@@ -109,7 +110,11 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     mounted.current = true;
     const browser = window;
-    const storage = browser.localStorage;
+    let realStorage: Storage | null = null;
+    const storage = createResilientStorage(() => {
+      realStorage = browser.localStorage;
+      return realStorage;
+    }, storageWarning);
     storageRef.current = storage;
     let active = threadFromPath(browser.location.pathname);
     if (active && isThreadDeleted(storage, active)) {
@@ -126,7 +131,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     setReady(true);
 
     const sync = (event: StorageEvent) => {
-      if ((event.storageArea && event.storageArea !== storage) || !isChatStorageKey(event.key)) return;
+      if ((event.storageArea && event.storageArea !== realStorage) || !isChatStorageKey(event.key)) return;
       sessionsRef.current = loadSessions(storage);
       setSessions(sessionsRef.current);
       const next: ThreadMessages = {};
@@ -162,7 +167,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       browser.removeEventListener("storage", sync);
       browser.removeEventListener("pagehide", onPageHide);
     };
-  }, [cancel, flush]);
+  }, [cancel, flush, storageWarning]);
 
   // Back, Forward, direct URLs, and sidebar actions share the same selection.
   useEffect(() => {
@@ -261,12 +266,27 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     } finally { deleting.current.delete(threadId); }
   }
 
+  async function regenerateMessage(messageId: string) {
+    const threadId = selected.current;
+    if (!ready || !threadId || streamingThreadId || deleting.current.has(threadId)) return;
+    const storage = storageRef.current!;
+    if (isThreadDeleted(storage, threadId)) return;
+    const messages = historyRef.current[threadId] || [];
+    const last = messages[messages.length - 1];
+    if (!last || last.id !== messageId || last.type !== "ai") return;
+    const previousUser = messages.slice(0, -1).reverse().find((item) => item.type === "user");
+    if (!previousUser?.content.trim()) return;
+    const session = sessionsRef.current.find((item) => item.threadId === threadId);
+    await handleStream(previousUser.content, threadId, session?.agentId || agentId, messageId);
+    flush();
+  }
+
   return (
     <LayoutContext.Provider value={{
       agentId, currentThreadId, sessions, ready,
       messages: currentThreadId ? history[currentThreadId] || [] : [],
       isStreaming: !!streamingThreadId && streamingThreadId === currentThreadId,
-      sendMessage, cancelStream: cancel, newChat, selectAgent, selectSession, deleteSession,
+      sendMessage, regenerateMessage, cancelStream: cancel, newChat, selectAgent, selectSession, deleteSession,
     }}>
       {children}
     </LayoutContext.Provider>

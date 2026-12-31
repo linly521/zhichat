@@ -1,7 +1,9 @@
 import { ChatSession, Message, ThreadMessages, ToolCall } from "./types/chat.types";
 
 export const DEFAULT_AGENT = "oa-assistant";
-export const AGENTS = new Set([DEFAULT_AGENT, "multi-agent-supervisor"]);
+export const AGENTS = new Set([
+  "general-assistant", "math-assistant", "code-assistant", DEFAULT_AGENT, "multi-agent-supervisor",
+]);
 
 type ReadStorage = Pick<Storage, "getItem"> & Partial<Pick<Storage, "key" | "length">>;
 type WriteStorage = ReadStorage & Pick<Storage, "setItem" | "removeItem">;
@@ -29,7 +31,8 @@ function session(value: unknown): ChatSession | null {
   return {
     threadId: value.threadId,
     name: typeof value.name === "string" ? value.name : "新对话",
-    lastUpdated: typeof value.lastUpdated === "number" && Number.isFinite(value.lastUpdated) ? value.lastUpdated : 0,
+    lastUpdated: typeof value.lastUpdated === "number" && Number.isFinite(new Date(value.lastUpdated).getTime())
+      ? value.lastUpdated : 0,
     agentId: typeof value.agentId === "string" && AGENTS.has(value.agentId) ? value.agentId : DEFAULT_AGENT,
   };
 }

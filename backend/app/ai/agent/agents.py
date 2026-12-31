@@ -10,8 +10,11 @@ from langgraph.graph.state import CompiledStateGraph
 
 DEFAULT_AGENT = "oa-assistant"
 AGENT_DESCRIPTIONS = {
-    DEFAULT_AGENT: "OA assistant with employee, department, and handbook tools",
-    "multi-agent-supervisor": "Supervisor with mathematics, programming, and general assistants",
+    "general-assistant": "通用助手 · 日常问答、写作与知识整理",
+    "math-assistant": "数学助手 · 推导、计算与解题讲解",
+    "code-assistant": "编程助手 · 代码编写、调试与技术解释",
+    DEFAULT_AGENT: "知识助手 · 制度手册与组织信息问答",
+    "multi-agent-supervisor": "协作助手 · 自动协调通用、数学与编程专家",
 }
 
 
@@ -27,12 +30,17 @@ class AgentRegistry:
         if agent_id not in AGENT_DESCRIPTIONS:
             raise HTTPException(status_code=404, detail="Unknown agent")
         if agent_id not in self.graphs:
-            if agent_id == DEFAULT_AGENT:
-                from ai.agent.oa_assistant import build_agent
-            else:
-                from ai.agent.multi_agent import build_agent
             try:
-                self.graphs[agent_id] = build_agent(self.checkpointer)
+                if agent_id == DEFAULT_AGENT:
+                    from ai.agent.oa_assistant import build_agent
+                    graph = build_agent(self.checkpointer)
+                elif agent_id == "multi-agent-supervisor":
+                    from ai.agent.multi_agent import build_agent
+                    graph = build_agent(self.checkpointer)
+                else:
+                    from ai.agent.simple_assistant import build_agent
+                    graph = build_agent(self.checkpointer, agent_id)
+                self.graphs[agent_id] = graph
             except (ValueError, KeyError) as exc:
                 raise HTTPException(status_code=503, detail="Configure the selected chat model before using this assistant.") from exc
         return self.graphs[agent_id]

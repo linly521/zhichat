@@ -1,7 +1,7 @@
 [project]
-name = "backend"
+name = "zhichat"
 version = "0.1.0"
-description = "Add your description here"
+description = "智聊 (ZhiChat) 后端：FastAPI + LangGraph 多智能体 + 员工手册检索"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [

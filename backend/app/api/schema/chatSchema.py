@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from ai.agent.agents import DEFAULT_AGENT
 
-AgentId = Literal["oa-assistant", "multi-agent-supervisor"]
+AgentId = Literal["general-assistant", "math-assistant", "code-assistant", "oa-assistant", "multi-agent-supervisor"]
 
 
 class UserInput(BaseModel):
@@ -12,6 +12,7 @@ class UserInput(BaseModel):
     thread_id: str | None = Field(default=None, min_length=1, max_length=200, pattern=r"^[A-Za-z0-9_-]+$")
     agent_id: AgentId = DEFAULT_AGENT
     agent_config: dict[str, Any] = Field(default_factory=dict)
+    regenerate: bool = False
 
     @field_validator("message")
     @classmethod

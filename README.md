@@ -10,6 +10,9 @@ An internal knowledge assistant built on LangGraph, FastAPI, Next.js and Chroma:
 - **OA data access** — create, read, update and delete employees and departments
 - **Cited handbook search** — answers cite the source PDF page; empty results are stated explicitly
 - **Persistent conversations** — browser keeps the session list, the server keeps model context in SQLite, so chats resume after a restart
+- **Redesigned chat** — indigo/cyan three-column layout, light/dark themes, mobile conversation drawer, highlighted Markdown code with copying and expandable source cards
+- **Assistant switching** — choose general, math, coding or knowledge assistants directly; existing supervisor conversations remain supported
+- **Knowledge space** — upload PDF/TXT/Markdown files, inspect indexing, test retrieval and browse employees/departments from the desktop panel
 
 ## Quick start
 
@@ -50,7 +53,11 @@ The frontend calls `http://localhost:8000` by default; override it with `NEXT_PU
 
 Relative database, vector store and checkpoint paths resolve against `backend/` regardless of the launch directory. Defaults are `resource/database.db`, `resource/chroma_db` and `resource/chat_checkpoints.sqlite3`.
 
+The vector index is not shipped: `chroma_db/` is git-ignored, so the first run builds it by importing the handbook or uploading a document from the Knowledge space.
+
 One agent/thread accepts a single generation at a time; overlapping requests return 409. Switching conversations cancels the current stream. Deleting a session removes both the server context and the browser history.
+
+Stop, copy and regenerate the final assistant reply from the chat. Regeneration reuses the last human turn; unfinished tool work returns a conflict and preserves the previous reply. When browser storage is blocked or full, the app falls back to memory; new records from that visit are lost on refresh or close.
 
 ## Handbook import
 
@@ -63,6 +70,10 @@ uv run --frozen python -E tests/rag/queryChroma.py "vacation"
 ```
 
 The default PDF is `backend/resource/EmployeeHandbook.pdf`; an optional path argument selects another one. Chunks are deduplicated by source file, page and normalized text, so re-importing the same content adds nothing.
+
+The desktop Knowledge space accepts uploads up to 10 MB (UTF-8 text). PDF parsing extracts text without OCR. Uploaded source files are not saved; their indexed chunks are retained. Source cards match citations to retrieved excerpts and indicate when an excerpt is unavailable.
+
+Knowledge APIs: `GET /knowledge/documents`, `POST /knowledge/upload` (multipart `file`) and `POST /knowledge/search` (JSON `query`, `limit`). Empty library listing works without embedding credentials; importing and searching require the configured embedding service.
 
 ## Tests
 

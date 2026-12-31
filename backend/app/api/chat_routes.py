@@ -6,7 +6,8 @@ from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
-from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, RemoveMessage, ToolMessage
+from langgraph.graph import START
 from langgraph.types import Command
 
 from ai.agent.agents import AGENT_DESCRIPTIONS, AgentRegistry
@@ -27,6 +28,7 @@ UNRECOVERABLE_HISTORY = (
     "这段会话存在无法安全恢复的工具调用记录，请新建一个会话再提问。"
     "你刚才的消息未提交。"
 )
+REGENERATION_CONFLICT = "只能重新生成已完成会话的最后一条助手回复，请先完成当前请求。"
 
 
 class ChatStreamingResponse(StreamingResponse):
@@ -102,6 +104,26 @@ async def prepare(user: UserInput, registry: AgentRegistry):
         state = await graph.aget_state(config)
         messages = (getattr(state, "values", None) or {}).get("messages", [])
         pending = pending_tool_calls(messages)
+        if user.regenerate:
+            # Regeneration is a new model run for the existing last human turn.
+            # Never treat it as approval for an interrupt or replay pending tools.
+            if (has_interrupt(state) or getattr(state, "next", ()) or pending
+                    or not messages or not isinstance(messages[-1], AIMessage)):
+                raise HTTPException(status_code=409, detail=REGENERATION_CONFLICT)
+            last_human = next((i for i in range(len(messages) - 1, -1, -1)
+                               if isinstance(messages[i], HumanMessage)), None)
+            if last_human is None or last_human == len(messages) - 1:
+                raise HTTPException(status_code=409, detail=REGENERATION_CONFLICT)
+            previous_reply = messages[last_human + 1:]
+            if any(not item.id for item in previous_reply):
+                raise HTTPException(status_code=409, detail=REGENERATION_CONFLICT)
+            # Update as START so conditional model edges never evaluate a
+            # HumanMessage as if it were a completed AI response. Resume the
+            # scheduled entry node without appending another human message.
+            await graph.aupdate_state(config, {
+                "messages": [RemoveMessage(id=item.id) for item in previous_reply],
+            }, as_node=START)
+            return graph, {"input": None, "config": config}
         if has_interrupt(state):
             data = Command(resume=user.message)
         else:

@@ -122,6 +122,7 @@ class APIRegressions(unittest.TestCase):
         )
         self.resources.enter_context(patch("ai.agent.oa_assistant.get_model", return_value=CountingModel()))
         self.resources.enter_context(patch("ai.agent.multi_agent.get_model", return_value=CountingModel()))
+        self.resources.enter_context(patch("ai.agent.simple_assistant.get_model", return_value=CountingModel()))
         self.client = None
         self.addCleanup(self.close_client)
         self.open_client()
@@ -172,10 +173,54 @@ class APIRegressions(unittest.TestCase):
         self.assertEqual(self.client.get("/health").json(), {"status": "ok"})
         self.assertEqual(
             {item["key"] for item in self.client.get("/chat/agents").json()},
-            {"oa-assistant", "multi-agent-supervisor"},
+            {"general-assistant", "math-assistant", "code-assistant", "oa-assistant", "multi-agent-supervisor"},
         )
         self.assertEqual(main.app.state.agents.graphs, {})
         self.assertFalse((SCRATCH_PATH / "unused-vectors").exists())
+
+    def test_all_five_assistants_are_real_graphs_with_separate_history(self):
+        for agent in ("general-assistant", "math-assistant", "code-assistant", "oa-assistant", "multi-agent-supervisor"):
+            with self.subTest(agent=agent):
+                self.assertEqual(self.invoke(agent=agent)["content"], "turns=1")
+                self.assertEqual(self.invoke(agent=agent)["content"], "turns=2")
+                regenerated = self.client.post("/chat/invoke", json={
+                    "message": "retry", "thread_id": "conversation", "agent_id": agent, "regenerate": True,
+                })
+                self.assertEqual(regenerated.status_code, 200, regenerated.text)
+                self.assertEqual(regenerated.json()["content"], "turns=2")
+                self.assertEqual(self.invoke(agent=agent)["content"], "turns=3")
+
+    def test_regenerate_invoke_and_stream_replace_reply_without_duplicate_human(self):
+        self.invoke(message="first")
+        self.invoke(message="last human")
+        for endpoint in ("invoke", "stream"):
+            with self.subTest(endpoint=endpoint):
+                response = self.client.post(f"/chat/{endpoint}", json={
+                    "message": "this must not become a new human turn", "thread_id": "conversation",
+                    "agent_id": "oa-assistant", "regenerate": True,
+                })
+                self.assertEqual(response.status_code, 200, response.text)
+                answer = response.json() if endpoint == "invoke" else next(
+                    frame["content"] for frame in frames(response) if frame["type"] == "message"
+                )
+                self.assertEqual(answer["content"], "turns=2")
+                graph = main.app.state.agents.get("oa-assistant")
+                state = self.client.portal.call(graph.aget_state, {
+                    "configurable": {"thread_id": "oa-assistant:conversation"},
+                })
+                self.assertEqual([item.content for item in state.values["messages"] if isinstance(item, HumanMessage)], [
+                    "first", "last human",
+                ])
+                self.assertEqual(len(state.values["messages"]), 4)
+                self.assertFalse(state.next)
+
+    def test_regenerate_without_completed_history_returns_409(self):
+        for endpoint in ("invoke", "stream"):
+            response = self.client.post(f"/chat/{endpoint}", json={
+                "message": "retry", "thread_id": "missing", "regenerate": True,
+            })
+            self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(main.app.state.agents.active, {})
 
     def test_department_crud_defaults_lookup_and_partial_updates(self):
         before = datetime.now()
