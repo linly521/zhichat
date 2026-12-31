@@ -1,0 +1,15 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+.env
+
+# Persisted dialogue is local application data
+resource/chat_checkpoints.sqlite3*
+.ruff_cache/

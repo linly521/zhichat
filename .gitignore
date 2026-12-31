@@ -1,0 +1,39 @@
+# ==== 编辑器 / 系统 ====
+/.vscode/
+/.idea/
+.DS_Store
+Thumbs.db
+
+# ==== Python ====
+/backend/.venv/
+**/__pycache__/
+**/*.py[cod]
+*.egg-info/
+build/
+dist/
+wheels/
+/backend/.ruff_cache/
+.pytest_cache/
+
+# ==== Node / Next.js ====
+/frontend/node_modules/
+/frontend/.next/
+/frontend/out/
+**/*.tsbuildinfo
+
+# ==== 环境变量与密钥（严禁提交）====
+/backend/.env
+/backend/.env.local
+/backend/.env.*.local
+/frontend/.env.local
+/frontend/.env.*.local
+!**/.env.example
+
+# ==== 本地运行时 / 日志 / 缓存服务 ====
+/logs/
+/.run/
+*.log
+
+# ==== 本地数据与生成的向量库备份 ====
+/backend/resource/chat_checkpoints.sqlite3*
+/backend/resource/chroma_db.bge-m3.bak/
