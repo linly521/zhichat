@@ -4,6 +4,32 @@ English · [中文](README_zh.md)
 
 An internal knowledge assistant built on LangGraph, FastAPI, Next.js and Chroma: employee/department lookups, handbook search with page-level citations, and a supervisor that routes questions to mathematics, programming and general specialists.
 
+## Interface
+
+<p align="center">
+  <img src="docs/screenshot-light.png" alt="ZhiChat home in light mode" width="49%" />
+  <img src="docs/screenshot-dark.png" alt="ZhiChat home in dark mode" width="49%" />
+</p>
+
+<p align="center">Left: light theme · Right: dark theme (1440×900, three-column layout with the knowledge panel, handbook indexed into 234 chunks)</p>
+
+## Architecture
+
+![ZhiChat architecture: front end, back end and model/storage columns with the eight-step data flow](docs/architecture.png)
+
+The three columns are ① front end (Next.js), ② back end (FastAPI + LangGraph) and ③ models and storage. The numbered arrows trace one complete question:
+
+1. Browser sends `POST /chat/stream` (SSE)
+2. `prepare_memory` assembles system prompt + memory block + history for `qwen-plus`
+3. Tokens stream back, optionally with tool calls
+4. Tool call reads employee / department data
+5. Handbook search: vector top10 + BM25 top10 → dedupe → cosine gate 0.35 → `gte-rerank-v2` top4 → join adjacent chunks from the same page
+6. Answer streams to the UI with page-level citation cards
+7. `remember` extracts stable facts into long-term memory
+8. Conversation summary and state are written to the SQLite checkpoint
+
+The source of the diagram is [architecture.html](docs/architecture.html) (inline SVG); edit it and re-render after changing wording or arrows.
+
 ## Features
 
 - **Multi-agent routing** — a supervisor dispatches to math, coding and general assistants

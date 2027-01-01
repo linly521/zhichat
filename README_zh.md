@@ -4,6 +4,32 @@
 
 面向企业内部的智能问答助手，基于 LangGraph、FastAPI、Next.js 与 Chroma：支持员工/部门信息查询、带页码引用的员工手册检索，并由监督者智能体统一调度数学、编程与通用对话专家。
 
+## 界面
+
+<p align="center">
+  <img src="docs/screenshot-light.png" alt="智聊浅色模式首页" width="49%" />
+  <img src="docs/screenshot-dark.png" alt="智聊深色模式首页" width="49%" />
+</p>
+
+<p align="center">左：浅色模式　右：深色模式（1440×900，三栏布局与右侧知识空间，手册已索引 234 个片段）</p>
+
+## 架构
+
+![智聊架构图：前端、后端与模型/存储三栏及 8 步数据流](docs/architecture.png)
+
+三栏分别是 ① 前端 Next.js、② 后端 FastAPI + LangGraph、③ 模型与存储，图上的编号箭头即一次问答的完整数据流：
+
+1. 浏览器 `POST /chat/stream`（SSE）
+2. `prepare_memory` 拼装系统提示词 + 记忆块 + 历史，交给 `qwen-plus`
+3. token 流式回传，可带工具调用
+4. 需要时调用员工 / 部门数据
+5. 手册检索：向量 top10 + BM25 top10 → 去重 → 余弦阈值 0.35 → `gte-rerank-v2` 取 top4 → 同页相邻片段拼接
+6. 答案逐字回流前端，引用卡片带页码
+7. `remember` 抽取稳定事实写入长期记忆
+8. 会话摘要与状态写入 SQLite checkpoint
+
+图源是同目录的 [architecture.html](docs/architecture.html)（内嵌 SVG），改文字或箭头后重新渲染即可。
+
 ## 功能
 
 - **多智能体协作** —— 监督者按问题类型分派给数学、编程、通用专家

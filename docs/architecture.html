@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>智聊 ZhiChat 架构图</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #f7f9fc; }
+  svg { display: block; }
+  text { font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif; }
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/>
+    </marker>
+    <marker id="arrowUp" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#7c3aed"/>
+    </marker>
+    <filter id="card" x="-6%" y="-10%" width="112%" height="130%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#0f172a" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+
+  <rect x="0" y="0" width="1600" height="1000" fill="#f7f9fc"/>
+
+  <text x="60" y="60" font-size="34" font-weight="700" fill="#0f172a">智聊 ZhiChat · 系统架构与数据流</text>
+  <text x="60" y="92" font-size="16" fill="#5b6779">Next.js 前端  ·  FastAPI + LangGraph 后端  ·  百炼模型  ·  Chroma 与 SQLite 存储</text>
+
+  <!-- column A -->
+  <rect x="60" y="108" width="340" height="44" rx="10" fill="#4f46e5"/>
+  <text x="80" y="137" font-size="19" font-weight="700" fill="#ffffff">① 前端 · Next.js :3000</text>
+  <rect x="60" y="164" width="340" height="736" rx="16" fill="#ffffff" stroke="#e2e8f0" filter="url(#card)"/>
+
+  <g>
+    <rect x="80" y="188" width="300" height="56" rx="12" fill="#eef2ff"/>
+    <text x="96" y="212" font-size="15" font-weight="600" fill="#312e81">会话侧栏</text>
+    <text x="96" y="232" font-size="13" fill="#4c5680">历史对话 · 新建 · 删除</text>
+
+    <rect x="80" y="256" width="300" height="56" rx="12" fill="#eef2ff"/>
+    <text x="96" y="280" font-size="15" font-weight="600" fill="#312e81">消息流</text>
+    <text x="96" y="300" font-size="13" fill="#4c5680">SSE 逐字渲染 · 引用卡片带页码</text>
+
+    <rect x="80" y="324" width="300" height="56" rx="12" fill="#eef2ff"/>
+    <text x="96" y="348" font-size="15" font-weight="600" fill="#312e81">知识库面板</text>
+    <text x="96" y="368" font-size="13" fill="#4c5680">导入 PDF · 检索测试 · 组织数据</text>
+
+    <rect x="80" y="392" width="300" height="56" rx="12" fill="#eef2ff"/>
+    <text x="96" y="416" font-size="15" font-weight="600" fill="#312e81">外观与设置</text>
+    <text x="96" y="436" font-size="13" fill="#4c5680">浅色 / 深色 · 模型展示</text>
+
+    <rect x="80" y="460" width="300" height="56" rx="12" fill="#eef2ff"/>
+    <text x="96" y="484" font-size="15" font-weight="600" fill="#312e81">记忆管理</text>
+    <text x="96" y="504" font-size="13" fill="#4c5680">查看与删除记忆（API 已开放）</text>
+  </g>
+
+  <text x="80" y="560" font-size="13" fill="#64748b">浏览器只负责渲染，状态全部落在后端</text>
+
+  <!-- column B -->
+  <rect x="520" y="108" width="480" height="44" rx="10" fill="#0e7490"/>
+  <text x="540" y="137" font-size="19" font-weight="700" fill="#ffffff">② 后端 · FastAPI :8000</text>
+  <rect x="520" y="164" width="480" height="736" rx="16" fill="#ffffff" stroke="#e2e8f0" filter="url(#card)"/>
+
+  <rect x="540" y="188" width="440" height="52" rx="12" fill="#ecfeff"/>
+  <text x="556" y="211" font-size="15" font-weight="600" fill="#155e75">SSE 接口</text>
+  <text x="556" y="230" font-size="13" fill="#3f5a63">POST /chat/stream · /chat/invoke</text>
+
+  <rect x="540" y="256" width="440" height="300" rx="14" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="556" y="280" font-size="15" font-weight="600" fill="#0f172a">LangGraph 有状态图</text>
+
+  <g>
+    <rect x="556" y="292" width="200" height="44" rx="10" fill="#ffffff" stroke="#94a3b8"/>
+    <text x="666" y="319" font-size="14" text-anchor="middle" fill="#0f172a">prepare_memory</text>
+    <text x="772" y="313" font-size="12" fill="#64748b">裁窗口 · 合并摘要 · 拼装记忆块</text>
+    <text x="772" y="331" font-size="12" fill="#64748b">（第 ⑧ 步读写 SQLite）</text>
+
+    <rect x="556" y="352" width="200" height="44" rx="10" fill="#ffffff" stroke="#94a3b8"/>
+    <text x="666" y="379" font-size="14" text-anchor="middle" fill="#0f172a">call_model</text>
+    <text x="772" y="379" font-size="12" fill="#64748b">系统提示词 + 记忆块 + 历史</text>
+
+    <rect x="556" y="412" width="200" height="44" rx="10" fill="#ffffff" stroke="#94a3b8"/>
+    <text x="666" y="439" font-size="14" text-anchor="middle" fill="#0f172a">tools</text>
+    <text x="772" y="439" font-size="12" fill="#64748b">员工 / 部门 / 手册检索</text>
+
+    <rect x="556" y="472" width="200" height="44" rx="10" fill="#ffffff" stroke="#94a3b8"/>
+    <text x="666" y="499" font-size="14" text-anchor="middle" fill="#0f172a">remember</text>
+    <text x="772" y="499" font-size="12" fill="#64748b">抽取稳定事实，写入长期记忆</text>
+
+    <line x1="656" y1="336" x2="656" y2="352" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)"/>
+    <line x1="656" y1="396" x2="656" y2="412" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)"/>
+    <line x1="656" y1="456" x2="656" y2="472" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)"/>
+    <path d="M 756 434 C 830 434 830 374 758 374" fill="none" stroke="#7c3aed" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arrowUp)"/>
+    <text x="786" y="406" font-size="11" fill="#7c3aed">工具结果回流</text>
+  </g>
+
+  <rect x="540" y="572" width="440" height="52" rx="12" fill="#ecfeff"/>
+  <text x="556" y="595" font-size="15" font-weight="600" fill="#155e75">知识接口</text>
+  <text x="556" y="614" font-size="13" fill="#3f5a63">/knowledge 导入（350 字符切片）· /knowledge/search</text>
+
+  <rect x="540" y="636" width="440" height="52" rx="12" fill="#ecfeff"/>
+  <text x="556" y="659" font-size="15" font-weight="600" fill="#155e75">记忆接口</text>
+  <text x="556" y="678" font-size="13" fill="#3f5a63">GET /memory · DELETE /memory/{id} · /memory/summary</text>
+
+  <rect x="540" y="700" width="440" height="52" rx="12" fill="#f1f5f9"/>
+  <text x="556" y="723" font-size="15" font-weight="600" fill="#334155">混合检索 · 工具治理</text>
+  <text x="556" y="742" font-size="13" fill="#475569">向量 + BM25 → 阈值 → rerank → 拼接；参数校验与重试上限</text>
+
+  <rect x="540" y="764" width="440" height="52" rx="12" fill="#f1f5f9"/>
+  <text x="556" y="787" font-size="15" font-weight="600" fill="#334155">可观测</text>
+  <text x="556" y="806" font-size="13" fill="#475569">工具调用指标 · 分阶段检索诊断</text>
+
+  <text x="556" y="856" font-size="13" fill="#64748b">SQLAlchemy 异步会话 · SQLModel 建表 · asyncio.to_thread 隔离阻塞调用</text>
+
+  <!-- column C -->
+  <rect x="1120" y="108" width="420" height="44" rx="10" fill="#b45309"/>
+  <text x="1140" y="137" font-size="19" font-weight="700" fill="#ffffff">③ 模型与存储</text>
+  <rect x="1120" y="164" width="420" height="736" rx="16" fill="#ffffff" stroke="#e2e8f0" filter="url(#card)"/>
+
+  <rect x="1140" y="188" width="380" height="104" rx="12" fill="#fffbeb"/>
+  <text x="1156" y="212" font-size="15" font-weight="600" fill="#92400e">阿里云百炼</text>
+  <rect x="1156" y="226" width="150" height="26" rx="8" fill="#ffffff" stroke="#fcd34d"/>
+  <text x="1168" y="244" font-size="12" fill="#92400e">qwen-plus</text>
+  <rect x="1316" y="226" width="176" height="26" rx="8" fill="#ffffff" stroke="#fcd34d"/>
+  <text x="1328" y="244" font-size="12" fill="#92400e">text-embedding-v3</text>
+  <rect x="1156" y="258" width="176" height="26" rx="8" fill="#ffffff" stroke="#fcd34d"/>
+  <text x="1168" y="276" font-size="12" fill="#92400e">gte-rerank-v2</text>
+
+  <rect x="1140" y="308" width="380" height="150" rx="12" fill="#f0fdf4"/>
+  <text x="1156" y="332" font-size="15" font-weight="600" fill="#166534">Chroma · 手册索引</text>
+  <text x="1156" y="356" font-size="13" fill="#3f6f4f">EmployeeHandbook.pdf　350 字符切片（overlap 50）</text>
+  <text x="1156" y="378" font-size="13" fill="#3f6f4f">每段同时进入向量库与 rank_bm25 语料</text>
+  <text x="1156" y="400" font-size="13" fill="#3f6f4f">top10 + top10 去重 → 余弦阈值 0.35 → top4</text>
+  <text x="1156" y="422" font-size="13" fill="#3f6f4f">同页相邻片段拼接后再喂给模型</text>
+
+  <rect x="1140" y="474" width="380" height="196" rx="12" fill="#eff6ff"/>
+  <text x="1156" y="498" font-size="15" font-weight="600" fill="#1e3a8a">SQLite</text>
+  <text x="1156" y="522" font-size="13" fill="#3b4c73">database.db — 员工 / 部门</text>
+  <text x="1156" y="546" font-size="13" fill="#3b4c73">chat_checkpoints — 每轮会话状态</text>
+  <text x="1156" y="570" font-size="13" fill="#3b4c73">conversation_summary — 早期对话摘要</text>
+  <text x="1156" y="594" font-size="13" fill="#3b4c73">long_term_memory — 跨会话稳定事实</text>
+  <text x="1156" y="622" font-size="12" fill="#64748b">冲突时旧值标 superseded，不删除</text>
+
+  <rect x="1140" y="686" width="380" height="130" rx="12" fill="#faf5ff"/>
+  <text x="1156" y="710" font-size="15" font-weight="600" fill="#6b21a8">记忆写入门槛</text>
+  <text x="1156" y="734" font-size="13" fill="#5b4a80">仅稳定事实：姓名 · 偏好 · 长期目标</text>
+  <text x="1156" y="756" font-size="13" fill="#5b4a80">临时信息与模型推测不入库</text>
+  <text x="1156" y="778" font-size="13" fill="#5b4a80">quote 必须是用户原话子串</text>
+  <text x="1156" y="800" font-size="13" fill="#5b4a80">「记住」无可用事实时落 note 兜底</text>
+
+  <!-- arrows -->
+  <g stroke="#64748b" stroke-width="2" fill="none">
+    <line x1="402" y1="216" x2="516" y2="216" marker-end="url(#arrow)"/>
+    <line x1="516" y1="284" x2="402" y2="284" marker-end="url(#arrow)"/>
+    <line x1="1002" y1="256" x2="1116" y2="256" marker-end="url(#arrow)"/>
+    <line x1="1116" y1="292" x2="1002" y2="292" marker-end="url(#arrow)"/>
+    <line x1="1002" y1="380" x2="1116" y2="380" marker-end="url(#arrow)"/>
+    <line x1="1116" y1="600" x2="1002" y2="600" marker-end="url(#arrow)"/>
+    <line x1="1002" y1="660" x2="1116" y2="660" marker-end="url(#arrow)"/>
+    <line x1="1002" y1="708" x2="1116" y2="708" marker-end="url(#arrow)"/>
+  </g>
+  <g font-size="13" font-weight="700" fill="#ffffff">
+    <circle cx="459" cy="216" r="13" fill="#475569"/><text x="459" y="221" text-anchor="middle">1</text>
+    <circle cx="459" cy="284" r="13" fill="#475569"/><text x="459" y="289" text-anchor="middle">6</text>
+    <circle cx="1059" cy="256" r="13" fill="#b45309"/><text x="1059" y="261" text-anchor="middle">2</text>
+    <circle cx="1059" cy="292" r="13" fill="#b45309"/><text x="1059" y="297" text-anchor="middle">3</text>
+    <circle cx="1059" cy="380" r="13" fill="#b45309"/><text x="1059" y="385" text-anchor="middle">4</text>
+    <circle cx="1059" cy="600" r="13" fill="#b45309"/><text x="1059" y="605" text-anchor="middle">5</text>
+    <circle cx="1059" cy="660" r="13" fill="#b45309"/><text x="1059" y="665" text-anchor="middle">7</text>
+    <circle cx="1059" cy="708" r="13" fill="#b45309"/><text x="1059" y="713" text-anchor="middle">8</text>
+  </g>
+
+  <!-- legend -->
+  <rect x="60" y="918" width="1480" height="66" rx="12" fill="#ffffff" stroke="#e2e8f0"/>
+  <g font-size="12.5" fill="#334155">
+    <circle cx="86" cy="939" r="11" fill="#475569"/><text x="86" y="943" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">1</text>
+    <text x="104" y="944">浏览器发起 POST /chat/stream</text>
+    <circle cx="470" cy="939" r="11" fill="#b45309"/><text x="470" y="943" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">2</text>
+    <text x="488" y="944">提示词 + 记忆块 + 历史送给 qwen-plus</text>
+    <circle cx="900" cy="939" r="11" fill="#b45309"/><text x="900" y="943" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">3</text>
+    <text x="918" y="944">token 流回传，可携带工具调用</text>
+    <circle cx="1250" cy="939" r="11" fill="#b45309"/><text x="1250" y="943" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">4</text>
+    <text x="1268" y="944">工具查员工 / 部门数据</text>
+
+    <circle cx="86" cy="968" r="11" fill="#b45309"/><text x="86" y="972" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">5</text>
+    <text x="104" y="973">手册检索：向量 + BM25 → rerank → 拼接</text>
+    <circle cx="470" cy="968" r="11" fill="#475569"/><text x="470" y="972" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">6</text>
+    <text x="488" y="973">回答逐字回流，引用卡片带页码</text>
+    <circle cx="900" cy="968" r="11" fill="#b45309"/><text x="900" y="972" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">7</text>
+    <text x="918" y="973">remember 抽取事实写长期记忆</text>
+    <circle cx="1250" cy="968" r="11" fill="#b45309"/><text x="1250" y="972" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">8</text>
+    <text x="1268" y="973">摘要与状态落 chat_checkpoints</text>
+  </g>
+</svg>
+</body>
+</html>
