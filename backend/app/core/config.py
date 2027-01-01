@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
@@ -46,6 +46,13 @@ class Settings(BaseSettings):
     DASHSCOPE_API_KEY: str | None = None
     OLLAMA_BASE_URL: str | None = None
     OLLAMA_MODEL: str | None = None
+
+    MEMORY_ENABLED: bool = True
+    MEMORY_WINDOW_TURNS: int = 10
+    MEMORY_CONTEXT_CHAR_BUDGET: int = 6000
+    MEMORY_BLOCK_CHAR_BUDGET: int = 1500
+    MEMORY_MAX_FACTS: int = 3
+    MEMORY_SUMMARY_MODEL: str | None = Field(default=None, max_length=200)
 
     @field_validator("CHROMA_PATH", "CHECKPOINT_PATH")
     @classmethod

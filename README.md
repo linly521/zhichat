@@ -188,6 +188,88 @@ Trade-offs worth noting:
 - Retry counters are process-local, keyed by `thread_id` + tool (`ToolRetryTracker`), and reset on restart — no Redis, which is enough for a single-node deployment.
 - Handbook recall for unrelated questions is still the open issue from the previous feature (Chinese query, English handbook); this change does not address it.
 
+## Layered memory (working window, summary, long-term)
+
+Every call used to ship the whole history: cost grows with the conversation and eventually hits the context limit. It is now three layers, each with one job, plus a write gate.
+
+| Layer | Holds | Lives in | How it works |
+| --- | --- | --- | --- |
+| Working memory | The last 10 turns verbatim | LangGraph checkpoint | The `prepare_memory` entry node cuts at `MEMORY_WINDOW_TURNS` and removes the older messages from graph state via `RemoveMessage` |
+| Conversation summary | Earlier turns compressed into "user goal / confirmed facts / open questions" | SQLite `conversation_summary` | Triggered when turns exceed the window or the character estimate exceeds `MEMORY_CONTEXT_CHAR_BUDGET`; the new summary is merged with the old one, `covered_messages` tracks how much it covers |
+| Long-term memory | Stable facts across sessions: name, preferences, long-term goals | SQLite `long_term_memory` | The `remember` node extracts after each answer; on conflict the old row is marked `superseded` with `superseded_by` pointing at the new one, **never deleted** |
+
+Injection: `prepare_memory` loads the summary plus every active memory and `build_memory_block` renders a block capped at `MEMORY_BLOCK_CHAR_BUDGET` (1500 chars), summary first, older memory lines dropped first. `call_model` appends it to the system prompt together with one line saying the block may be stale and the user's current words win.
+
+Write gating and anti-pollution, four gates in order:
+
+1. **Cue filter first** — no "记住 / 记一下 / 别忘 / 记得" or "我叫 / 我偏好 / 我习惯 / 默认" in the message and the extractor is never called at all (cheap and fast, `extraction.should_consider`).
+2. **The model only extracts** — the prompt allows names, preferences, long-term goals and stable identity facts, forbids chit-chat and "today / this time / tomorrow", and demands a verbatim `quote`.
+3. **Quote must be a real substring** — if `content` or `quote` cannot be found in what the user actually typed, the whole fact is dropped, so nothing the model merely inferred reaches the table.
+4. **Explicit-store fallback** — when the user says "记住…" and extraction yields nothing usable, the original sentence is stored as a `note` keyed "用户要求记住", never an invented fact.
+
+Memory is inspectable and deletable (API only this round, no frontend entry):
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /memory?status=active|superseded|all` | List memories with `id / kind / key / content / quote / status / superseded_by / created_at` |
+| `DELETE /memory/{id}` | Delete one memory, 404 when missing |
+| `GET /memory/summary?thread_id=…&agent_id=…` | Read a thread's summary and covered count |
+| `DELETE /memory/summary` | Drop a thread's summary (deleting a thread does this in the same transaction) |
+
+Settings (`backend/app/core/config.py`, all overridable via `.env`):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `MEMORY_ENABLED` | `true` | Master switch; off means no trimming, no writes, no injection |
+| `MEMORY_WINDOW_TURNS` | `10` | Turns kept verbatim |
+| `MEMORY_CONTEXT_CHAR_BUDGET` | `6000` | Character budget that triggers early compression |
+| `MEMORY_BLOCK_CHAR_BUDGET` | `1500` | Cap for the injected block |
+| `MEMORY_MAX_FACTS` | `3` | Facts written per turn |
+| `MEMORY_SUMMARY_MODEL` | `None` | Dedicated model for summary and extraction, falls back to the chat model |
+
+End-to-end demo through the real agent graph, with only the chat, summary and extraction models scripted — offline and free, full transcript in `docs/layered-memory-demo.md`:
+
+```
+turn 3: kept ['第2轮…', '第3轮…'] covered=2
+turn 5: kept ['第4轮…', '第5轮…'] covered=6
+[turn 5] block: 【本次会话早期对话摘要】 | 用户目标：确认年假天数 | …
+case 2: after 30 turns only 2 turns stay, summary covers 56 messages and still holds turn 1
+case 3: thread A says "记住我叫张三" → new thread B gets "- 名字：张三" in its system prompt
+case 4: "我偏好英文" supersedes 中文 (status=superseded, superseded_by=3); only 英文 is injected
+case 5: "我今天下午请假" has no cue so nothing is extracted; an inferred fact is dropped, only the note survives
+case 6: MEMORY_ENABLED=false → all 4 turns kept, no summary row, no memory block
+```
+
+Test results:
+
+| Scenario | Result |
+| --- | --- |
+| Window trimming plus summary injection | Last 2 turns kept, summary covers early messages and reaches the system prompt |
+| 30-turn conversation, early content asked again | Summary covers 56 messages, includes the turn-1 sentence, context holds 2 turns |
+| Recalling a name in a new thread | Answered from long-term memory, source thread recorded |
+| Conflicting memory | New value active, old one superseded and pointing at the new id, only the new value injected |
+| Temporary information | No row written |
+| Model inference | Dropped when the quote is not in the user's words; only the explicit sentence is kept |
+| `MEMORY_ENABLED=false` | No trimming, no writes, no injection |
+| Summary failure (empty reply) | Warning logged, compression skipped, conversation completes with history intact |
+| Tests | 15 cases in `backend/tests/test_memory_core.py` plus 8 in `LayeredMemoryRegressions` (`test_regressions.py`); full suite 125 tests green |
+
+Reproduce:
+
+```powershell
+cd backend
+uv run --frozen python -X utf8 -E tests/memory_demo.py
+uv run --frozen python -X utf8 -E -m unittest discover -s tests -p "test_*.py"
+```
+
+Trade-offs worth noting:
+
+- A compression cut must land on a `HumanMessage`, the dropped prefix must not end with an `AIMessage` carrying `tool_calls`, and every dropped message must have an id; if any check fails the turn is not compressed. Spending a few extra tokens beats leaving a tool call without its result in history.
+- Summary and extraction are one extra model call each; `MEMORY_SUMMARY_MODEL` can point at a cheaper model, and `should_consider` means ordinary chit-chat turns cost nothing.
+- Conflicts are detected by `key`, which the model generates, so the same fact phrased differently ("偏好:语言" vs "语言偏好") becomes two rows. Injection sorts newest first and the prompt says the current statement wins; there is no semantic merge.
+- The summary table is one row per `thread_key` (`agent_id:thread_id`) and is deleted with the thread; long-term memory is shared across threads and is not touched when a thread is deleted — remove it explicitly through the API.
+- The block is cut with `[:char_budget]`, so in theory it could split a line; at the 1500-character budget normal content never reaches that point.
+
 ## Tests
 
 Regression tests use temporary databases and local fake models, with no paid service calls.

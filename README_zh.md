@@ -196,6 +196,88 @@ uv run --frozen python -E -m unittest discover -s tests -p "test_*.py"
 - 重试计数是进程内、按 `thread_id + 工具` 维度存的（`ToolRetryTracker`），重启即清零；没有引入 Redis，单机部署够用。
 - 无关问题仍然会召回片段是亮点一遗留问题（中文提问 + 英文手册），本轮不重复处理。
 
+## 亮点三：分层记忆（工作记忆 + 会话摘要 + 长期记忆）
+
+以前每次调用都把整段历史塞进上下文：对话一长成本线性上涨，迟早顶到上下文上限。现在改成三层记忆，各管一段，配上一道写入门槛。
+
+| 层 | 存什么 | 放哪 | 关键实现 |
+| --- | --- | --- | --- |
+| 工作记忆 | 当前会话最近 10 轮原文，逐字保留 | LangGraph checkpoint | `prepare_memory` 入口节点按 `MEMORY_WINDOW_TURNS` 算切点，超出部分从 graph 状态里删掉（`RemoveMessage`） |
+| 会话摘要 | 早期对话压成「用户目标 / 已确认事实 / 未决问题」三段摘要 | SQLite `conversation_summary` 表 | 轮次超窗口或字符估算超 `MEMORY_CONTEXT_CHAR_BUDGET` 时触发，新摘要与旧摘要合并后覆盖写入，记 `covered_messages` 便于追溯 |
+| 长期记忆 | 跨会话的稳定事实：姓名、偏好、长期目标 | SQLite `long_term_memory` 表 | 每轮回答后由 `remember` 节点抽取，冲突时旧记录标 `superseded` 并把 `superseded_by` 指向新记录，**不删除** |
+
+注入方式：新会话开始时，`prepare_memory` 读摘要 + 全部 active 长期记忆，`build_memory_block` 拼成不超过 `MEMORY_BLOCK_CHAR_BUDGET`（1500 字符）的记忆块，摘要优先，内存不足时先挤掉较旧的记忆行；`call_model` 把它追加到系统提示词，并附一句「记忆块可能不完整或已经过期，以用户当前说的话为准」。
+
+写入门槛与防污染，四道闸依次收紧：
+
+1. **cue 前置过滤**：消息里没有「记住 / 记一下 / 别忘 / 记得」或「我叫 / 我偏好 / 我习惯 / 默认」这类线索，压根不调用模型抽取，省钱也省时（`extraction.should_consider`）。
+2. **模型只提炼不改写**：抽取提示词限定只取姓名、偏好、长期目标、稳定身份信息，明确禁止寒暄和「今天 / 这次 / 明天」这类临时信息，并要求逐字给出 `quote`。
+3. **quote 必须原文子串**：`content` 或 `quote` 在用户原话里找不到，就整条丢弃——模型推测的东西进不了库。
+4. **「记住」兜底**：用户说「记住……」而抽取没给出可用事实时，把原话按 `note` 类型存下来，键为「用户要求记住」，绝不编造内容。
+
+记忆可查可删（本轮做的是 API，不做前端入口）：
+
+| 接口 | 作用 |
+| --- | --- |
+| `GET /memory?status=active|superseded|all` | 按状态列出长期记忆，带 `id / kind / key / content / quote / status / superseded_by / created_at` |
+| `DELETE /memory/{id}` | 删除一条记忆，不存在返回 404 |
+| `GET /memory/summary?thread_id=…&agent_id=…` | 查看某会话的摘要与覆盖消息数 |
+| `DELETE /memory/summary` | 删除某会话摘要（删会话时同事务内一并清理） |
+
+配置项（`backend/app/core/config.py`，都可用 `.env` 覆盖）：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `MEMORY_ENABLED` | `true` | 总开关，关掉后不裁剪、不写入、不注入 |
+| `MEMORY_WINDOW_TURNS` | `10` | 保留的最近轮数 |
+| `MEMORY_CONTEXT_CHAR_BUDGET` | `6000` | 上下文字符预算，超了提前压缩 |
+| `MEMORY_BLOCK_CHAR_BUDGET` | `1500` | 注入系统提示词的记忆块上限 |
+| `MEMORY_MAX_FACTS` | `3` | 单轮最多写入的长期记忆条数 |
+| `MEMORY_SUMMARY_MODEL` | `None` | 摘要/抽取专用模型，留空跟随当前会话模型 |
+
+端到端演示（真实 agent 图，只有对话模型、摘要模型、抽取模型被脚本化，离线零成本，见 `docs/layered-memory-demo.md`）：
+
+```
+第3轮后 原文保留=['第2轮问题…', '第3轮问题…'] 摘要覆盖消息数=2
+第5轮后 原文保留=['第4轮问题…', '第5轮问题…'] 摘要覆盖消息数=6
+[第5轮] 注入的记忆块：【本次会话早期对话摘要】 | 用户目标：确认年假天数 | …
+场景二：30 轮后原文只剩最近 2 轮，摘要覆盖 56 条消息，仍含第 1 轮的内容
+场景三：会话 A 说“记住我叫张三” → 会话 B 新开，系统提示词里出现 - 名字：张三
+场景四：改口“我偏好英文” → 中文那条 status=superseded、superseded_by=3，英文那条 active
+场景五：“我今天下午请假”无 cue 不抽取；“记住我的工号是 A001” 的推测被丢弃，只留原话 note
+场景六：MEMORY_ENABLED=false → 原文 4 轮全留、摘要为 None、不注入记忆块
+```
+
+测试结果：
+
+| 场景 | 结果 |
+| --- | --- |
+| 窗口裁剪 + 摘要注入 | 保留最近 2 轮，摘要覆盖早期消息并进入系统提示词 |
+| 30 轮长对话追问早期内容 | 摘要覆盖 56 条消息，含第 1 轮原话，上下文只剩 2 轮 |
+| 跨会话回忆名字 | 新 thread 直接答得出「张三」，来源会话记在 `source_thread_id` |
+| 记忆冲突 | 新值 active、旧值 superseded 且指向新记录，注入时只出现新值 |
+| 临时信息 | 不建表行 |
+| 模型推测 | quote 不在原文即丢弃，只留用户原句 |
+| `MEMORY_ENABLED=false` | 不裁剪、不写入、不注入 |
+| 摘要失败（模型返回空） | 记 warning 后跳过压缩，对话照常完成，历史不丢 |
+| 单元测试 | `backend/tests/test_memory_core.py` 15 例 + `test_regressions.py` 新增 `LayeredMemoryRegressions` 8 例，全量 125 例通过 |
+
+复现：
+
+```powershell
+cd backend
+uv run --frozen python -X utf8 -E tests/memory_demo.py
+uv run --frozen python -X utf8 -E -m unittest discover -s tests -p "test_*.py"
+```
+
+取舍说明（如实记录）：
+
+- 压缩切点只允许落在 HumanMessage 上，且被删前缀的最后一条不能是带 `tool_calls` 的 AIMessage、被删消息的 id 必须齐全；任一条不满足就放弃本轮压缩。宁可多花一点 token，也不制造「工具调用有问无答」的坏历史。
+- 摘要与抽取都跑在回答之后或之前的一次额外模型调用上，`MEMORY_SUMMARY_MODEL` 可以单独指定便宜模型；`should_consider` 前置过滤让大多数闲聊轮次完全不产生这次调用。
+- 长期记忆按 `key` 判冲突，`key` 由模型生成，同一件事换个说法（如「偏好:语言」与「语言偏好」）会被当成两条。目前靠注入时按时间倒序、提示词「以当前说法为准」兜底，没有做语义合并。
+- 摘要表按 `thread_key`（`agent_id:thread_id`）一行，删会话时同事务删除；长期记忆是跨会话共享的，删会话不清记忆，需要用户在记忆接口里显式删除。
+- 记忆块用 `[:char_budget]` 硬截断，理论上可能切在半行/半句上；当前 1500 字符预算下正常内容不会触发。
+
 ## 测试
 
 回归测试使用临时数据库与本地 fake 模型，不调用付费服务。

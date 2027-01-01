@@ -13,6 +13,7 @@ from api.chat_routes import chat_router
 from api.department_routers import department_router
 from api.employee_routers import employee_router
 from api.knowledge_routes import knowledge_router
+from api.memory_routes import memory_router
 from core.config import settings
 from db.database import async_engine, create_db_and_tables
 from db.repository.integrity import PersonnelIntegrityError
@@ -73,3 +74,4 @@ app.include_router(department_router)
 app.include_router(chat_router)
 app.include_router(employee_router)
 app.include_router(knowledge_router)
+app.include_router(memory_router)

@@ -11,6 +11,7 @@ from langgraph.graph import START
 from langgraph.types import Command
 
 from ai.agent.agents import AGENT_DESCRIPTIONS, AgentRegistry
+from ai.memory import store
 from api.schema.chatSchema import AgentId, ChatMessage, StreamInput, UserInput
 from core.config import settings
 from utils.chat_utils import convert_message_content_to_string, langchain_to_chat_message, remove_tool_calls
@@ -192,7 +193,8 @@ async def message_generator(user: StreamInput, graph, kwargs, registry: AgentReg
         async for mode, update in graph.astream(**kwargs, stream_mode=["updates", "messages", "custom"]):
             if mode == "messages":
                 message, metadata = update
-                if not user.stream_tokens or "skip_stream" in metadata.get("tags", []):
+                if (not user.stream_tokens or "skip_stream" in metadata.get("tags", [])
+                        or metadata.get("langgraph_node") in {"prepare_memory", "remember"}):
                     continue
                 if isinstance(message, AIMessageChunk):
                     content = convert_message_content_to_string(remove_tool_calls(message.content))
@@ -220,7 +222,7 @@ async def message_generator(user: StreamInput, graph, kwargs, registry: AgentReg
                             items = items[-1:]
                     messages.extend(items)
             for item in messages:
-                if isinstance(item, HumanMessage):
+                if isinstance(item, (HumanMessage, RemoveMessage)):
                     continue
                 converted = langchain_to_chat_message(item)
                 converted.run_id = str(kwargs["config"]["run_id"])
@@ -257,6 +259,11 @@ async def delete_thread(
     agent_id: AgentId = Query(default="oa-assistant"),
 ):
     registry: AgentRegistry = request.app.state.agents
-    with registry.reserve(thread_key(agent_id, thread_id)):
-        await registry.checkpointer.adelete_thread(thread_key(agent_id, thread_id))
+    key = thread_key(agent_id, thread_id)
+    with registry.reserve(key):
+        await registry.checkpointer.adelete_thread(key)
+        try:
+            await store.delete_summary(key)
+        except Exception as exc:
+            logger.warning("Conversation summary deletion failed (%s)", type(exc).__name__)
     return Response(status_code=204)

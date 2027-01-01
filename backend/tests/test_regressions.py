@@ -54,7 +54,7 @@ sys.path.insert(0, str(BACKEND / "app"))
 
 from fastapi.testclient import TestClient  # noqa: E402
 from langchain_core.language_models.chat_models import BaseChatModel  # noqa: E402
-from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage  # noqa: E402
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage  # noqa: E402
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult  # noqa: E402
 
 import main  # noqa: E402
@@ -939,6 +939,206 @@ class HandbookRegressions(unittest.TestCase):
         collection.get.return_value = {"embeddings": [[0.0, 0.0]]}
         with self.assertRaises(ValueError):
             rag.check_collection(collection)
+
+
+class PromptRecordingModel(CountingModel):
+    """Counting model that also keeps the system prompt of every call."""
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        system = next((item for item in messages if isinstance(item, SystemMessage)), None)
+        SYSTEM_PROMPTS.append(str(system.content) if system is not None else "")
+        return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+
+    async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
+        return self._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+
+
+SYSTEM_PROMPTS: list[str] = []
+
+
+MODEL_INPUTS: list[list] = []
+
+
+class FixedReplyModel(BaseChatModel):
+    """Offline stand-in for the summariser and the fact extractor."""
+
+    reply: str = ""
+
+    @property
+    def _llm_type(self):
+        return "offline-fixed-reply"
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        MODEL_INPUTS.append(list(messages))
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=self.reply))])
+
+    async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
+        return self._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+
+
+class LayeredMemoryRegressions(unittest.TestCase):
+    """Working window, conversation summary, long-term memory and write gating."""
+
+    SUMMARY = "用户目标：了解假期制度\n已确认事实：年假条款在第一页\n未决问题：剩余可休天数"
+
+    def setUp(self):
+        self.assertEqual(settings.CHECKPOINT_PATH, CHECKPOINTS)
+        for candidate in SCRATCH_PATH.glob("*.sqlite3*"):
+            candidate.unlink()
+        self.resources = ExitStack()
+        self.addCleanup(self.resources.close)
+        self.resources.enter_context(
+            patch("socket.getaddrinfo", side_effect=AssertionError("Network access is forbidden in regressions"))
+        )
+        SYSTEM_PROMPTS.clear()
+        MODEL_INPUTS.clear()
+        self.resources.enter_context(patch("ai.agent.oa_assistant.get_model", return_value=PromptRecordingModel()))
+        self.summary_model = FixedReplyModel(reply=self.SUMMARY)
+        self.resources.enter_context(patch("ai.memory.summarizer.get_model", return_value=self.summary_model))
+        self.fact_model = FixedReplyModel(reply='{"facts": []}')
+        self.resources.enter_context(patch("ai.memory.extraction.get_model", return_value=self.fact_model))
+        self.client = None
+        self.addCleanup(self.close_client)
+        self.open_client()
+
+    def open_client(self):
+        self.client = TestClient(main.app)
+        self.client.__enter__()
+
+    def close_client(self):
+        if self.client is not None:
+            self.client.__exit__(None, None, None)
+            self.client = None
+
+    def ask(self, message, thread="memory"):
+        response = self.client.post("/chat/invoke", json={
+            "message": message, "thread_id": thread, "agent_id": "oa-assistant",
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()["content"]
+
+    def state(self, thread="memory"):
+        graph = main.app.state.agents.get("oa-assistant")
+        return self.client.portal.call(graph.aget_state, {
+            "configurable": {"thread_id": f"oa-assistant:{thread}"},
+        })
+
+    def humans(self, thread="memory"):
+        return [item.content for item in self.state(thread).values["messages"] if isinstance(item, HumanMessage)]
+
+    def memories(self, status="all"):
+        return self.client.get("/memory", params={"status": status}).json()
+
+    def summary_of(self, thread="memory"):
+        return self.client.get("/memory/summary", params={"thread_id": thread, "agent_id": "oa-assistant"})
+
+    def test_working_window_is_trimmed_and_summary_replaces_old_turns(self):
+        self.resources.enter_context(patch.object(settings, "MEMORY_WINDOW_TURNS", 2))
+        self.resources.enter_context(patch.object(settings, "MEMORY_CONTEXT_CHAR_BUDGET", 1_000_000))
+        for turn in range(1, 6):
+            self.assertEqual(self.ask(f"第{turn}轮问题"), f"turns={min(turn, 2)}" if turn > 2 else f"turns={turn}")
+
+        self.assertEqual(self.humans(), ["第4轮问题", "第5轮问题"])
+        self.assertEqual(len(self.state().values["messages"]), 4)
+        summary = self.summary_of()
+        self.assertEqual(summary.status_code, 200, summary.text)
+        self.assertGreaterEqual(summary.json()["covered_messages"], 2)
+        self.assertIn("年假条款", summary.json()["summary"])
+        self.assertIn("年假条款", SYSTEM_PROMPTS[-1])
+        self.assertTrue(self.state().values["memory_block"].endswith(self.SUMMARY) or
+                        self.SUMMARY in self.state().values["memory_block"])
+
+    def test_thirty_turn_conversation_keeps_early_content_in_the_summary(self):
+        self.resources.enter_context(patch.object(settings, "MEMORY_WINDOW_TURNS", 2))
+        for turn in range(1, 31):
+            self.ask(f"第{turn}轮：我的年假还剩几天？")
+        self.assertEqual(len(self.humans()), 2)
+        self.assertEqual(len(self.state().values["messages"]), 4)
+        summary = self.summary_of().json()
+        self.assertGreaterEqual(summary["covered_messages"], 50)
+        summarised = "\n".join(str(item.content) for call in MODEL_INPUTS for item in call)
+        self.assertIn("第1轮", summarised)
+        self.assertIn("年假条款", SYSTEM_PROMPTS[-1])
+
+    def test_explicit_fact_is_recalled_in_a_new_thread(self):
+        self.fact_model.reply = (
+            '{"facts": [{"kind": "name", "key": "名字", "content": "张三",'
+            ' "quote": "我叫张三"}]}'
+        )
+        self.ask("记住我叫张三，以后叫我名字就行", thread="first")
+        stored = self.memories()
+        self.assertEqual([item["content"] for item in stored], ["张三"])
+        self.assertEqual(stored[0]["source_thread_id"], "first")
+
+        self.ask("我叫什么？", thread="second")
+        self.assertIn("张三", SYSTEM_PROMPTS[-1])
+        self.assertIn("长期记忆", SYSTEM_PROMPTS[-1])
+
+    def test_conflicting_fact_supersedes_the_old_one_and_newest_wins(self):
+        self.fact_model.reply = (
+            '{"facts": [{"kind": "preference", "key": "偏好:语言", "content": "英语",'
+            ' "quote": "我偏好英语"}]}'
+        )
+        self.ask("记住我偏好英语", thread="first")
+        self.fact_model.reply = (
+            '{"facts": [{"kind": "preference", "key": "偏好:语言", "content": "中文",'
+            ' "quote": "我偏好中文"}]}'
+        )
+        self.ask("记住我偏好中文", thread="second")
+
+        history = self.memories()
+        self.assertEqual(len(history), 2)
+        active = [item for item in history if item["status"] == "active"]
+        superseded = [item for item in history if item["status"] == "superseded"]
+        self.assertEqual([item["content"] for item in active], ["中文"])
+        self.assertEqual(superseded[0]["superseded_by"], active[0]["id"])
+
+        self.ask("我偏好什么语言？", thread="third")
+        self.assertIn("中文", SYSTEM_PROMPTS[-1])
+        self.assertNotIn("；英语", SYSTEM_PROMPTS[-1])
+
+    def test_temporary_information_is_never_stored(self):
+        self.fact_model.reply = (
+            '{"facts": [{"kind": "fact", "key": "临时", "content": "下午请假",'
+            ' "quote": "我今天下午请假"}]}'
+        )
+        self.ask("我今天下午请假", thread="first")
+        self.assertEqual(self.memories(), [])
+
+    def test_inferred_content_is_dropped_and_only_the_user_quote_is_kept(self):
+        self.fact_model.reply = (
+            '{"facts": [{"kind": "fact", "key": "偏好:饮料", "content": "用户喜欢咖啡",'
+            ' "quote": "用户喜欢咖啡"}]}'
+        )
+        self.ask("记住我的工号是 A001", thread="first")
+        stored = self.memories()
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0]["kind"], "note")
+        self.assertEqual(stored[0]["content"], "记住我的工号是 A001")
+        self.assertEqual(stored[0]["quote"], stored[0]["content"])
+
+    def test_disabled_memory_skips_compression_and_writes(self):
+        self.resources.enter_context(patch.object(settings, "MEMORY_ENABLED", False))
+        self.resources.enter_context(patch.object(settings, "MEMORY_WINDOW_TURNS", 1))
+        self.fact_model.reply = (
+            '{"facts": [{"kind": "name", "key": "名字", "content": "张三", "quote": "我叫张三"}]}'
+        )
+        for turn in range(1, 4):
+            self.ask(f"第{turn}轮")
+        self.ask("记住我叫张三")
+        self.assertEqual(len(self.humans()), 4)
+        self.assertEqual(self.memories(), [])
+        self.assertEqual(self.summary_of().status_code, 404)
+        self.assertNotIn("长期记忆", SYSTEM_PROMPTS[-1])
+
+    def test_summary_failure_keeps_the_conversation_and_history(self):
+        self.resources.enter_context(patch.object(settings, "MEMORY_WINDOW_TURNS", 1))
+        self.summary_model.reply = ""
+        for turn in range(1, 5):
+            self.assertEqual(self.ask(f"第{turn}轮"), f"turns={turn}")
+        self.assertEqual(len(self.humans()), 4)
+        self.assertEqual(len(self.state().values["messages"]), 8)
+        self.assertEqual(self.summary_of().status_code, 404)
 
 
 if __name__ == "__main__":
