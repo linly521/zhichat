@@ -34,7 +34,7 @@ The source of the diagram is [architecture.html](docs/architecture.html) (inline
 
 - **Multi-agent routing** — a supervisor dispatches to math, coding and general assistants
 - **OA data access** — create, read, update and delete employees and departments
-- **Cited handbook search** — answers cite the source PDF page; empty results are stated explicitly
+- **Cited handbook search** — handbook questions are retrieved before the model runs, refused when nothing matches, and every `[file, page N]` in the answer is verified server-side, see [Grounded answers](#grounded-answers-forced-retrieval-refusal-citation-check)
 - **Hybrid retrieval with reranking** — vector plus BM25 recall, a relevance gate and `gte-rerank-v2` reranking hand the model only the four best passages with their page context, see [Hybrid retrieval and reranking](#hybrid-retrieval-and-reranking)
 - **Persistent conversations** — browser keeps the session list, the server keeps model context in SQLite, so chats resume after a restart
 - **Redesigned chat** — indigo/cyan three-column layout, light/dark themes, mobile conversation drawer, highlighted Markdown code with copying and expandable source cards
@@ -319,9 +319,29 @@ Trade-offs worth noting:
 - The summary table is one row per `thread_key` (`agent_id:thread_id`) and is deleted with the thread; long-term memory is shared across threads and is not touched when a thread is deleted — remove it explicitly through the API.
 - The block is cut with `[:char_budget]`, so in theory it could split a line; at the 1500-character budget normal content never reaches that point.
 
+## Grounded answers (forced retrieval, refusal, citation check)
+
+The assistant used to leave tool use entirely to the model, and in practice the model skipped retrieval and answered from its own memory: asked how many paid days of bereavement leave the company grants (the handbook says five days, page 17), it answered "3 days, article 3.2.1, P24" and rendered no citation cards at all. Grounding is now a deterministic part of the graph rather than a hope in the prompt:
+
+1. **Retrieval first** — a new `ground` node runs before the model. Handbook-topic questions (keyword heuristic over 45 leave, expense, attendance and insurance terms) go straight through `aretrieve_handbook`, and the passages are written into state as a synthetic `search_handbook` tool call plus result, so the UI still shows the processing trace and citation cards while the model has real passages in front of it.
+2. **Refuse without evidence** — when retrieval is empty the prompt switches to "only say the handbook has nothing", asking for a better keyword or an HR follow-up, and forbids filling in policy detail from memory.
+3. **Citation check with fallback** — a `verify` node parses `[file, page N]` labels and matches every pair against the evidence set; an unknown page or filename, or evidence with no citation at all, triggers up to `GROUNDING_MAX_RETRY` rewrites (tagged `skip_stream` so no extra tokens reach the streamed answer), and after that a fallback answer built only from real excerpts. The corrected answer reuses the original message id, so the UI replaces the bubble instead of appending another one.
+4. **No citations on "not found"** — a statement that the handbook lacks something makes no factual claim, so source labels are stripped there instead of producing "the handbook has no such rule [page 17]".
+
+Measured with the 350-character index, `qwen-plus` and `gte-rerank-v2`:
+
+| Question | Answer | Citation | Result |
+| --- | --- | --- | --- |
+| 直系亲属去世，公司给几天带薪丧假？ | 5 days of paid bereavement leave | EmployeeHandbook.pdf page 17 (answer) | matches the handbook |
+| 全职员工第三年能休几天年假？ | 15 days (three weeks) | EmployeeHandbook.pdf page 15 (answer) | matches the handbook |
+| 产假有多少天？ | no provision for maternity leave days found | none | refuses instead of inventing |
+| 公司年会抽奖规则是什么？ | not found in the handbook, asks where the rule is published | none | refuses instead of inventing |
+
+Switches: `GROUNDING_ENABLED` (on by default), `GROUNDING_MAX_RETRY`, `GROUNDING_MIN_EVIDENCE`. Turning it off restores the old "model decides whether to call tools" behaviour.
+
 ## Tests
 
-Regression tests use temporary databases and local fake models, with no paid service calls. The suite currently holds **138 tests**, 13 of them covering chunking config and index rebuild (`tests/test_handbook_chunking.py`, `test_handbook_index_reset.py`, `test_handbook_rebuild.py`).
+Regression tests use temporary databases and local fake models, with no paid service calls. The suite currently holds **181 tests**: 13 cover chunking config and index rebuild (`tests/test_handbook_chunking.py`, `test_handbook_index_reset.py`, `test_handbook_rebuild.py`) and 43 cover grounding (`tests/test_grounding.py`, `test_grounding_graph.py`).
 
 ```powershell
 cd backend

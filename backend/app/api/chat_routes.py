@@ -194,7 +194,7 @@ async def message_generator(user: StreamInput, graph, kwargs, registry: AgentReg
             if mode == "messages":
                 message, metadata = update
                 if (not user.stream_tokens or "skip_stream" in metadata.get("tags", [])
-                        or metadata.get("langgraph_node") in {"prepare_memory", "remember"}):
+                        or metadata.get("langgraph_node") in {"prepare_memory", "ground", "verify", "remember"}):
                     continue
                 if isinstance(message, AIMessageChunk):
                     content = convert_message_content_to_string(remove_tool_calls(message.content))

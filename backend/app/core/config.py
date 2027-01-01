@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     RETRIEVAL_FINAL_K: int = 4
     RETRIEVAL_MIN_SIMILARITY: float = 0.35
     RETRIEVAL_CONTEXT_NEIGHBORS: int = 1
+    GROUNDING_ENABLED: bool = True
+    GROUNDING_MAX_RETRY: int = 1
+    GROUNDING_MIN_EVIDENCE: int = 1
     HANDBOOK_CHUNK_SIZE: int = 350
     HANDBOOK_CHUNK_OVERLAP: int = 50
     RERANK_ENABLED: bool = True
@@ -62,6 +65,14 @@ class Settings(BaseSettings):
             raise ValueError("HANDBOOK_CHUNK_SIZE must be greater than zero.")
         if not 0 <= self.HANDBOOK_CHUNK_OVERLAP < self.HANDBOOK_CHUNK_SIZE:
             raise ValueError("HANDBOOK_CHUNK_OVERLAP must be non-negative and less than HANDBOOK_CHUNK_SIZE.")
+        return self
+
+    @model_validator(mode="after")
+    def validate_grounding(self) -> "Settings":
+        if not 0 <= self.GROUNDING_MAX_RETRY <= 2:
+            raise ValueError("GROUNDING_MAX_RETRY must be between 0 and 2.")
+        if not 0 <= self.GROUNDING_MIN_EVIDENCE <= 4:
+            raise ValueError("GROUNDING_MIN_EVIDENCE must be between 0 and 4.")
         return self
 
     @field_validator("CHROMA_PATH", "CHECKPOINT_PATH")
