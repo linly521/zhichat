@@ -9,6 +9,7 @@ An internal knowledge assistant built on LangGraph, FastAPI, Next.js and Chroma:
 - **Multi-agent routing** — a supervisor dispatches to math, coding and general assistants
 - **OA data access** — create, read, update and delete employees and departments
 - **Cited handbook search** — answers cite the source PDF page; empty results are stated explicitly
+- **Hybrid retrieval with reranking** — vector plus BM25 recall, a relevance gate and `gte-rerank-v2` reranking hand the model only the four best passages with their page context, see [Hybrid retrieval and reranking](#hybrid-retrieval-and-reranking)
 - **Persistent conversations** — browser keeps the session list, the server keeps model context in SQLite, so chats resume after a restart
 - **Redesigned chat** — indigo/cyan three-column layout, light/dark themes, mobile conversation drawer, highlighted Markdown code with copying and expandable source cards
 - **Assistant switching** — choose general, math, coding or knowledge assistants directly; existing supervisor conversations remain supported
@@ -74,6 +75,70 @@ The default PDF is `backend/resource/EmployeeHandbook.pdf`; an optional path arg
 The desktop Knowledge space accepts uploads up to 10 MB (UTF-8 text). PDF parsing extracts text without OCR. Uploaded source files are not saved; their indexed chunks are retained. Source cards match citations to retrieved excerpts and indicate when an excerpt is unavailable.
 
 Knowledge APIs: `GET /knowledge/documents`, `POST /knowledge/upload` (multipart `file`) and `POST /knowledge/search` (JSON `query`, `limit`). Empty library listing works without embedding credentials; importing and searching require the configured embedding service.
+
+## Hybrid retrieval and reranking
+
+Handbook search no longer runs a single vector query. It now goes: dual recall → merge and deduplicate → relevance gate → rerank → context stitching.
+
+| Step | What happens | Setting |
+| --- | --- | --- |
+| 1. Vector recall | Top 10 by cosine similarity; similarity is computed from normalized embeddings instead of the collection's distance space | `RETRIEVAL_VECTOR_K` |
+| 2. Keyword recall | `rank_bm25` indexes every chunk and returns its top 10, rebuilding when the collection size changes | `RETRIEVAL_BM25_K` |
+| 3. Merge | Results are joined by chunk id, duplicates collapse into one entry keeping both scores | — |
+| 4. Relevance gate | Every candidate, including BM25-only hits, must reach the cosine threshold against the query; BM25-only chunks are embedded in one batch. If nothing survives, the tool answers "not found" instead of inventing policy | `RETRIEVAL_MIN_SIMILARITY` |
+| 5. Rerank | Bailian `gte-rerank-v2` scores the stitched passage of each candidate and keeps the top 4; a missing key, network error or bad payload falls back to RRF ordering with a warning | `RETRIEVAL_FINAL_K`, `RERANK_MODEL`, `RERANK_ENABLED`, `RERANK_TIMEOUT_SECONDS` |
+| 6. Context stitching | The index stores 100-character slices, so a sentence is often cut in half; same-page neighbours are stitched into each returned passage while the citation page stays the hit's page. Overlapping stitches collapse to one passage by word-set overlap | `RETRIEVAL_CONTEXT_NEIGHBORS` |
+
+Code lives in `backend/app/ai/rag/hybrid_retrieval.py`; the `search_handbook` tool and `POST /knowledge/search` share it. Blocking index reads and HTTP calls run through `asyncio.to_thread`, so the event loop stays free.
+
+### Comparison (10 questions, real index and real models)
+
+Baseline is the pre-change vector-only path, `asimilarity_search(query, k=6)`, with no keyword recall and no relevance check. Metrics:
+
+- **Evidence** — a required evidence substring appears in a returned passage, i.e. the answer text was retrieved
+- **Page** — a returned passage sits on the answer page, i.e. the citation is correct
+- **Precision** — share of returned passages that sit on the answer page, i.e. how much noise is returned
+
+| # | Question | Evidence before | Page before | Precision before | Evidence after | Page after | Precision after | Passages after |
+| --- | --- | --- | --- | ---: | --- | --- | ---: | ---: |
+| 1 | 同事的直系亲属去世，公司给几天带薪丧假？ | hit | hit | 33% | hit | hit | 50% | 2 |
+| 2 | 我被抽去做陪审员，那段时间工资怎么算、最多几天？ | hit | hit | 33% | hit | hit | 50% | 4 |
+| 3 | 加班费是几倍工资？周日加班呢？ | hit | hit | 33% | hit | hit | 67% | 3 |
+| 4 | 全职员工第三年能休几天年假？ | hit | hit | 67% | hit | hit | 100% | 2 |
+| 5 | 病假每月能攒多少，最多能累积多少？ | hit | hit | 67% | hit | hit | 100% | 4 |
+| 6 | 参加退休计划有什么年龄和工龄要求？ | miss | hit | 67% | hit | hit | 67% | 3 |
+| 7 | How are Election Day poll workers paid? | hit | hit | 100% | hit | hit | 100% | 4 |
+| 8 | Is there a tax deferred annuity plan via payroll deduction? | hit | hit | 50% | hit | hit | 67% | 3 |
+| 9 | 辞职要提前多久给书面通知？ | hit | hit | 50% | hit | hit | 67% | 3 |
+| 10 | 人事档案里存些什么，谁能查？ | hit | hit | 50% | hit | hit | 75% | 4 |
+| Total | 10 questions | 9/10 | 10/10 | 55% | 10/10 | 10/10 | 74% | avg 3.2 |
+
+Evidence hit rate per stage shows where the gain comes from:
+
+| Stage | Evidence hit | Note |
+| --- | ---: | --- |
+| Vector top 6 (before) | 9/10 | Single vector path, no relevance check |
+| Vector top 4 (same budget) | 9/10 | Only the count changes, so the difference is not about budget |
+| Hybrid pool (vector 10 + BM25 10, deduplicated) | 10/10 | Question 6's answer chunk ranked outside the vector top 6 and was recovered by keyword recall |
+| After the relevance gate | 10/10 | These candidates all cleared the threshold, nothing was dropped |
+| `gte-rerank-v2` top 4 | 10/10 | Reranking scores the stitched passage; feeding it bare 100-character slices drops to 8/10 |
+| Reranked plus same-page stitching | 10/10 | What the model actually receives; the answer is no longer half a sentence |
+
+Known limits, stated honestly:
+
+- With an English handbook and Chinese questions, cosine and rerank scores separate poorly: off-topic questions such as "公司食堂几点开饭？" still peak at 0.58–0.64 and get returned. The 0.35 threshold is deliberately conservative to avoid losing real answers. Reliable refusal needs query translation, a Chinese index, or the model declining when no passage answers the question. All three off-topic probes still return passages after the change (0/3 refused), but four passages instead of six irrelevant ones.
+- 100-character slices are coarse; `RETRIEVAL_CONTEXT_NEIGHBORS` only repairs context. Re-chunking at 300–400 characters and rebuilding the index should raise both evidence hit rate and precision.
+- Near-duplicate collapsing makes the passage count vary between 2 and 4 (3.2 on average) instead of a fixed six: the same paragraph is never repeated just to fill a slot.
+- BM25 cannot match Chinese queries against English text, so the vector path carries cross-lingual recall today.
+
+Reproduce:
+
+```powershell
+cd backend
+uv run --frozen python -X utf8 -E tests/rag/eval_retrieval.py
+```
+
+The script only reads the existing index and prints to stdout; reranking failures log a warning and the run continues.
 
 ## Tests
 

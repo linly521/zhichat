@@ -7,7 +7,7 @@ from sqlalchemy.exc import MultipleResultsFound
 from db.repository.employee_repo import EmployeeRepository
 from db.repository.department_repo import DepartmentRepository
 from db.database import async_session_maker
-from ai.rag.chromaClient import get_vector_store
+from ai.rag.hybrid_retrieval import aretrieve_handbook
 
 logger = logging.getLogger(__name__)
 
@@ -43,10 +43,7 @@ async def search_handbook(query: str) -> str:
     if not query.strip():
         return "No result found."
     try:
-        # Client/model initialization and disk reads also run outside the event loop.
-        import asyncio
-        store = await asyncio.to_thread(get_vector_store)
-        documents = await store.asimilarity_search(query, k=6)
+        documents = await aretrieve_handbook(query)
     except Exception as exc:
         logger.warning("Handbook search failed (%s)", type(exc).__name__)
         return "Handbook search is unavailable. Check the embedding credentials, model and index configuration. Do not invent company rules."
@@ -55,7 +52,7 @@ async def search_handbook(query: str) -> str:
     passages = []
     for document in documents:
         source = Path(str(document.metadata.get("source", "EmployeeHandbook.pdf")).replace("\\", "/")).name
-        page = document.metadata.get("page")
-        citation = f"{source}，第{page + 1}页" if isinstance(page, int) else source
-        passages.append(f"[{citation}]\n{document.page_content}")
+        page = document.page
+        citation = f"{source}，第{page + 1}页" if isinstance(page, int) and not isinstance(page, bool) and page >= 0 else source
+        passages.append(f"[{citation}]\n{document.text}")
     return "\n\n".join(passages)

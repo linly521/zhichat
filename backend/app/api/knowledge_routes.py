@@ -15,6 +15,7 @@ from pypdf import PdfReader
 from starlette.concurrency import run_in_threadpool
 
 from ai.rag import chromaClient as rag
+from ai.rag.hybrid_retrieval import aretrieve_handbook
 from core.config import BACKEND_DIR
 
 logger = logging.getLogger(__name__)
@@ -133,15 +134,14 @@ async def upload(file: UploadFile = File(...)):
 @knowledge_router.post("/search")
 async def search(user: SearchInput):
     try:
-        store = await run_in_threadpool(rag.get_vector_store)
-        matches = await store.asimilarity_search(user.query, k=user.limit)
+        matches = await aretrieve_handbook(user.query, final_k=user.limit)
         results = []
         for match in matches:
-            page = match.metadata.get("page")
+            page = match.page
             results.append({
                 "filename": source_filename(match.metadata.get("source")) or "未知来源",
                 "page": page + 1 if isinstance(page, int) and not isinstance(page, bool) and page >= 0 else None,
-                "text": match.page_content,
+                "text": match.text,
             })
         return {"results": results}
     except Exception as exc:

@@ -30,6 +30,14 @@ class Settings(BaseSettings):
     CHROMA_PATH: Path = Path("resource/chroma_db")
     EMBEDDING_MODEL: str = "text-embedding-v3"
     EMBEDDING_PROVIDER: Literal["auto", "dashscope", "ollama"] = "auto"
+    RETRIEVAL_VECTOR_K: int = 10
+    RETRIEVAL_BM25_K: int = 10
+    RETRIEVAL_FINAL_K: int = 4
+    RETRIEVAL_MIN_SIMILARITY: float = 0.35
+    RETRIEVAL_CONTEXT_NEIGHBORS: int = 1
+    RERANK_ENABLED: bool = True
+    RERANK_MODEL: str = "gte-rerank-v2"
+    RERANK_TIMEOUT_SECONDS: float = 15.0
 
     DEFAULT_MODEL: str = "qwen-plus"
     OPENAI_API_KEY: str | None = None

@@ -40,6 +40,7 @@ ENVIRONMENT = patch.dict(
         "DASHSCOPE_API_KEY": "offline-test-key",
         "OPENAI_API_KEY": "offline-test-key",
         "DEEPSEEK_API_KEY": "offline-test-key",
+        "RERANK_ENABLED": "false",
         "DEV": "false",
         "DEBUG": "false",
         "LANGCHAIN_TRACING": "false",
@@ -811,8 +812,8 @@ class HandbookRegressions(unittest.TestCase):
                     self.assertEqual(rag.import_documents(documents), {"added": 0, "total": 2})
                     self.assertIn("legacy-random-id", legacy.get()["ids"])
                     self.assertIsNone(legacy_client.get_collection("handbook").metadata)
-                    with patch.object(oa_tools, "get_vector_store", return_value=rag.get_vector_store(create=True)):
-                        citation = asyncio.run(oa_tools.search_handbook.ainvoke({"query": "synthetic policy"}))
+                    # Hybrid retrieval reads the same persistent index; reranking is disabled for tests.
+                    citation = asyncio.run(oa_tools.search_handbook.ainvoke({"query": "synthetic policy"}))
                     self.assertIn("[Handbook.pdf，第5页]", citation)
                     self.assertIn("New synthetic policy", citation)
 
@@ -831,30 +832,29 @@ class HandbookRegressions(unittest.TestCase):
                     clients[0]._system.stop()
                     SharedSystemClient.clear_system_cache()
 
-    def test_search_uses_async_store_cites_pages_and_handles_empty_or_unavailable_index(self):
+    def test_search_uses_hybrid_retrieval_cites_pages_and_handles_empty_or_unavailable_index(self):
+        from ai.rag.hybrid_retrieval import RetrievedChunk
         from ai.tools import oa_tools
-        from langchain_core.documents import Document
 
-        store = Mock()
-        store.asimilarity_search = AsyncMock(return_value=[])
-        with patch.object(oa_tools, "get_vector_store", return_value=store) as get_store:
+        retrieve = AsyncMock(return_value=[])
+        with patch.object(oa_tools, "aretrieve_handbook", retrieve) as hybrid:
             self.assertIn("No result", asyncio.run(oa_tools.search_handbook.ainvoke({"query": "leave"})))
-            store.asimilarity_search.assert_awaited_once_with("leave", k=6)
-            self.assertEqual(get_store.call_count, 1)
-            store.asimilarity_search.return_value = [Document(
-                page_content="Synthetic policy passage", metadata={"source": r"C:\synthetic\EmployeeHandbook.pdf", "page": 4}
+            retrieve.assert_awaited_once_with("leave")
+            retrieve.return_value = [RetrievedChunk(
+                id="synthetic-chunk", text="Synthetic policy passage",
+                metadata={"source": r"C:\synthetic\EmployeeHandbook.pdf", "page": 4}, page=4,
             )]
             result = asyncio.run(oa_tools.search_handbook.ainvoke({"query": "leave"}))
             self.assertIn("[EmployeeHandbook.pdf，第5页]", result)
             self.assertIn("Synthetic policy passage", result)
             self.assertNotIn(r"C:\synthetic", result)
-            store.asimilarity_search.side_effect = RuntimeError("private embedding provider detail")
+            retrieve.side_effect = RuntimeError("private embedding provider detail")
             result = asyncio.run(oa_tools.search_handbook.ainvoke({"query": "leave"}))
             self.assertIn("unavailable", result)
             self.assertNotIn("private embedding provider detail", result)
-            before = get_store.call_count
+            before = hybrid.call_count
             self.assertIn("No result", asyncio.run(oa_tools.search_handbook.ainvoke({"query": "  "})))
-            self.assertEqual(get_store.call_count, before)
+            self.assertEqual(hybrid.call_count, before)
 
     def test_import_deduplicates_legacy_ids_repeated_files_and_input_chunks(self):
         from ai.rag import chromaClient as rag
