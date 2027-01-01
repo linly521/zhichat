@@ -152,7 +152,7 @@ class APIRegressions(unittest.TestCase):
             "name": name,
             "position": "Tester",
             "phone": "000-0000",
-            "email": f"{employee_no.lower()}@example.invalid",
+            "email": f"{employee_no.lower()}@example.test",
             "entry_date": "2024-01-01",
             **changes,
         }
@@ -358,6 +358,35 @@ class APIRegressions(unittest.TestCase):
         self.assertEqual(self.client.get(f"/department/{department['id']}").json(), department)
         self.assertEqual(self.client.get(f"/employee/get/{employee['id']}").json(), employee)
 
+    def test_employee_write_fields_are_format_checked_and_dates_normalized(self):
+        employee = self.employee()
+        bad_writes = (
+            ("put", {"birth_date": "2024-13-01"}),
+            ("put", {"birth_date": "下周一"}),
+            ("put", {"phone": "123"}),
+            ("put", {"phone": "abc-defg"}),
+            ("put", {"email": "zhang@"}),
+            ("put", {"email": "no-at-sign"}),
+        )
+        for method, body in bad_writes:
+            with self.subTest(body=body):
+                response = self.client.request(method, f"/employee/update/{employee['id']}", json=body)
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertIn(next(iter(body)), response.text)
+        unchanged = self.client.get(f"/employee/get/{employee['id']}").json()
+        self.assertEqual(unchanged, employee)
+
+        add_bad_email = self.client.post("/employee/add", json={
+            "employee_no": "SYN900", "name": "Bad Email", "position": "Tester",
+            "phone": "000-0000", "email": "bad@@example", "entry_date": "2024-01-01",
+        })
+        self.assertEqual(add_bad_email.status_code, 422, add_bad_email.text)
+
+        normalized = self.client.put(f"/employee/update/{employee['id']}", json={"birth_date": "1990/01/01"})
+        self.assertEqual(normalized.status_code, 200, normalized.text)
+        self.assertEqual(normalized.json()["birth_date"], "1990-01-01")
+        self.assertEqual(self.client.put(f"/employee/update/{employee['id']}", json={"birth_date": None}).status_code, 200)
+
     def test_chat_rejects_invalid_payloads_and_reserved_configuration(self):
         invalid = (
             {}, {"message": ""}, {"message": "  "}, {"message": "hi", "thread_id": "unsafe:namespace"},
@@ -464,7 +493,7 @@ class APIRegressions(unittest.TestCase):
                 return self.client.post("/employee/add", json={
                     "employee_no": f"RACE{attempt}", "name": "Concurrent employee",
                     "position": "Tester", "phone": "000-0000",
-                    "email": "race@example.invalid", "entry_date": "2024-01-01",
+                    "email": "race@example.test", "entry_date": "2024-01-01",
                     "department_id": department["id"],
                 })
 
@@ -573,19 +602,23 @@ class APIRegressions(unittest.TestCase):
         first = self.employee(employee_no="SYN001", department_id=department["id"])
         call = self.client.portal.call
         args = {"user_name": first["name"]}
-        self.assertEqual(call(oa_tools.get_user_info.ainvoke, args), first)
-        self.assertEqual(call(oa_tools.get_user_department.ainvoke, args), department)
+        info = call(oa_tools.get_user_info.ainvoke, args)
+        self.assertEqual(info["status"], "ok")
+        self.assertEqual(info["employee_status"], first["status"])
+        self.assertEqual({key: info[key] for key in first if key != "status"}, {key: value for key, value in first.items() if key != "status"})
+        self.assertEqual(call(oa_tools.get_user_department.ainvoke, args), {**department, "status": "ok"})
         self.employee(employee_no="SYN002", department_id=0)
         for tool in (oa_tools.get_user_info, oa_tools.get_user_department):
             with self.subTest(tool=tool.name):
                 ambiguous = call(tool.ainvoke, args)
                 self.assertIn("employee_no", ambiguous["error"])
-                self.assertIn("not found", call(tool.ainvoke, {"user_name": "Missing"})["error"].lower())
+                self.assertEqual(call(tool.ainvoke, {"user_name": "Missing"})["status"], "not_found")
         selected = {**args, "employee_no": "SYN001"}
         self.assertEqual(call(oa_tools.get_user_info.ainvoke, selected)["id"], first["id"])
         self.assertEqual(call(oa_tools.get_user_department.ainvoke, selected)["id"], department["id"])
         missing_department = call(oa_tools.get_user_department.ainvoke, {**args, "employee_no": "SYN002"})
-        self.assertIn("Department not found", missing_department["error"])
+        self.assertEqual(missing_department["status"], "not_found")
+        self.assertIn("部门不存在", missing_department["error"])
 
 
 class StreamingLifecycleRegressions(unittest.IsolatedAsyncioTestCase):
@@ -838,7 +871,7 @@ class HandbookRegressions(unittest.TestCase):
 
         retrieve = AsyncMock(return_value=[])
         with patch.object(oa_tools, "aretrieve_handbook", retrieve) as hybrid:
-            self.assertIn("No result", asyncio.run(oa_tools.search_handbook.ainvoke({"query": "leave"})))
+            self.assertIn("未找到", asyncio.run(oa_tools.search_handbook.ainvoke({"query": "leave"})))
             retrieve.assert_awaited_once_with("leave")
             retrieve.return_value = [RetrievedChunk(
                 id="synthetic-chunk", text="Synthetic policy passage",
@@ -850,10 +883,10 @@ class HandbookRegressions(unittest.TestCase):
             self.assertNotIn(r"C:\synthetic", result)
             retrieve.side_effect = RuntimeError("private embedding provider detail")
             result = asyncio.run(oa_tools.search_handbook.ainvoke({"query": "leave"}))
-            self.assertIn("unavailable", result)
+            self.assertIn("暂时不可用", result)
             self.assertNotIn("private embedding provider detail", result)
             before = hybrid.call_count
-            self.assertIn("No result", asyncio.run(oa_tools.search_handbook.ainvoke({"query": "  "})))
+            self.assertIn("请修正后重试", asyncio.run(oa_tools.search_handbook.ainvoke({"query": "  "})))
             self.assertEqual(hybrid.call_count, before)
 
     def test_import_deduplicates_legacy_ids_repeated_files_and_input_chunks(self):

@@ -31,6 +31,11 @@ class EmployeeRepository:
         return (await session.execute(query.limit(2))).scalars().one_or_none()
 
     @staticmethod
+    async def get_employee_by_email(session: AsyncSession, email: str) -> Employee | None:
+        query = select(Employee).where(Employee.email == email)
+        return (await session.execute(query.limit(2))).scalars().one_or_none()
+
+    @staticmethod
     async def get_all_employees(session: AsyncSession) -> list[Employee]:
         result = await session.execute(select(Employee).order_by(Employee.id))
         return list(result.scalars())

@@ -140,6 +140,54 @@ uv run --frozen python -X utf8 -E tests/rag/eval_retrieval.py
 
 The script only reads the existing index and prints to stdout; reranking failures log a warning and the run continues.
 
+## Tool-call validation with retry
+
+The three read-only tools (employee lookup, department lookup, handbook search) validate their arguments with strict pydantic models **before** touching the database. A validation failure is not raised: it is returned as a structured tool result so the model can correct itself, with a hard cap so it cannot loop.
+
+| Step | What happens | Where |
+| --- | --- | --- |
+| 1. Argument schema | One strict model per tool: `user_name` 1–50 chars, `employee_no` matching `^[A-Za-z0-9_-]{1,50}$`, `employee_id` a positive integer (bools and floats rejected, digit strings accepted), `email` an email address, `query` 1–500 chars; unknown fields rejected | `backend/app/ai/tools/validation.py` |
+| 2. Validation gate | `args_schema` stays permissive on purpose and the strict model runs inside the tool body, so a `ValidationError` never kills `ToolNode`; it becomes a normal tool message | `oa_tools.py::_validate_call` |
+| 3. Readable errors | Each field error states expectation, received value and next step, e.g. `参数 employee_id 格式错误：期望正整数（如 12），你传入的是 "abc"。请修正后重试。` | `validation.py::validate_args` |
+| 4. Retry cap | At most 2 consecutive format errors per `thread_id` + tool; the third call returns `retry: false` plus "ask the user for accurate details" and the model stops guessing | `retry.py::ToolRetryTracker` |
+| 5. Error classes | `invalid_arguments` (retryable) / `not_found` and other business misses (final answer, no retry) / `system_error` (final, redacted, no exception text or paths) | `oa_tools.py::_employee_call` |
+| 6. Logs and metrics | Counters `total / success / format_error / business_miss / system_error / retry / retry_exhausted` plus per-field error counts; logs carry only the exception class name and a 60-char escaped argument preview. `app/main.py` sets the root logger to INFO, so a running service prints `tool_call tool=get_user_department outcome=success retries=0` | `metrics.py` |
+| 7. Employee field checks | Write API now validates `birth_date`/`entry_date` (real calendar dates, `YYYY/MM/DD` normalised to `YYYY-MM-DD`), `phone` (`^\+?[0-9][0-9\- ]{5,19}$`) and `email`; column types stay `str` so existing SQLite data is untouched | `api/schema/personnel.py::EmployeeFieldRules` |
+
+A full failure-then-correction trace through the real agent graph (scripted model, see `docs/tool-validation-demo.png` and `docs/tool-validation-demo.md`):
+
+```
+[model -> tool] get_user_info {'user_name': 'jack', 'employee_id': 'abc'}
+[tool -> model] {"status": "invalid_arguments", "error": "参数 employee_id 格式错误：期望正整数（如 12），你传入的是 \"abc\"。请修正后重试。", ...}
+[model -> tool] get_user_info {'user_name': 'jack', 'employee_id': 1}
+[tool -> model] {"name": "jack", "employee_no": "1", ..., "status": "ok", "employee_status": 2}
+```
+
+After three consecutive failures the tool stops cooperating and asks for human input (`retry: false`), and no database query is issued.
+
+| Scenario | Result |
+| --- | --- |
+| `employee_id="abc"`, then `employee_id=1` | Structured error, one retry, then a successful lookup |
+| Three consecutive bad calls | Third call returns `retry_exhausted`, no database access |
+| Unknown employee | `status=not_found`, retry counter untouched, honest answer |
+| Injected database failure | `status=system_error`, friendly text, exception detail never leaks |
+| Tests | 32 new cases in `backend/tests/test_tool_validation.py`; full suite 102 tests green |
+
+Reproduce:
+
+```powershell
+cd backend
+uv run --frozen python -X utf8 -E tests/tool_validation_demo.py
+uv run --frozen python -E -m unittest discover -s tests -p "test_*.py"
+```
+
+Trade-offs worth noting:
+
+- The original tools had no date or phone arguments, so date/phone checks live on the employee **write** schema (column types unchanged); the read tools gained `employee_id` and `email` locators, with `EmployeeRepository.get_employee_by_email` added. Every supplied identifier must describe the same employee, otherwise the call is a `not_found`.
+- Call outcome is reported as `status` (`ok / not_found / invalid_arguments / system_error`) and the employee's own personnel status moved to `employee_status`; the system prompt was updated accordingly.
+- Retry counters are process-local, keyed by `thread_id` + tool (`ToolRetryTracker`), and reset on restart — no Redis, which is enough for a single-node deployment.
+- Handbook recall for unrelated questions is still the open issue from the previous feature (Chinese query, English handbook); this change does not address it.
+
 ## Tests
 
 Regression tests use temporary databases and local fake models, with no paid service calls.

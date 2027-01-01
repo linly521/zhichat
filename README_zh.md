@@ -140,6 +140,62 @@ uv run --frozen python -X utf8 -E tests/rag/eval_retrieval.py
 
 脚本只读现有索引、只用 stdout 输出报告，不写文件；重排失败会打印 warning 并继续。
 
+## 亮点二：工具调用校验 + 重试
+
+三个只读工具（员工查询、部门查询、手册检索）在**执行前**先过一遍严格的 pydantic 校验，校验失败不抛异常，而是把结构化错误喂回模型让它自己改参数，改不对就有上限地停手。
+
+| 步骤 | 做法 | 关键实现 |
+| --- | --- | --- |
+| 1. 参数 schema | 每个工具一套严格模型：`user_name` 1–50 字符、`employee_no` 限 `^[A-Za-z0-9_-]{1,50}$`、`employee_id` 正整数（拒 bool / 小数，接受纯数字字符串）、`email` 邮箱、`query` 1–500 字符，多余字段直接拒绝 | `backend/app/ai/tools/validation.py` |
+| 2. 校验拦截 | `@tool` 的 `args_schema` 故意保持宽松，严格校验放在函数体内执行：这样 `ValidationError` 不会在进入函数体前把 `ToolNode` 打崩，而是变成一条结构化工具结果 | `oa_tools.py::_validate_call` |
+| 3. 错误可读 | 每个字段错误都给「期望什么 / 你传了什么 / 请修正后重试」，例如：`参数 employee_id 格式错误：期望正整数（如 12），你传入的是 "abc"。请修正后重试。` | `validation.py::validate_args` |
+| 4. 重试上限 | 同一 `thread_id` + 工具连续参数错误最多 2 次；第 3 次返回「已连续 2 次参数校验未通过，请让用户直接提供准确信息」，`retry=false`，模型停止猜测 | `retry.py::ToolRetryTracker`、`MAX_FORMAT_RETRIES` |
+| 5. 错误分类 | `invalid_arguments`（可重试）／`not_found` 与业务无结果（不重试，如实回答）／`system_error`（不重试，脱敏文案，不泄露异常原文与路径） | `oa_tools.py::_employee_call` |
+| 6. 日志与指标 | 每次调用记 `total / success / format_error / business_miss / system_error / retry / retry_exhausted` 与各字段错误计数；日志只记异常类名、入参截断 60 字符并转义换行。`app/main.py` 把 root logger 配到 INFO，服务运行时日志里能直接看到 `tool_call tool=get_user_department outcome=success retries=0` | `metrics.py` |
+| 7. 员工字段校验 | 写接口补上 `birth_date`、`entry_date`（必须是真实日期，`YYYY/MM/DD` 归一成 `YYYY-MM-DD`）、`phone`（`^\+?[0-9][0-9\- ]{5,19}$`）、`email`（邮箱）校验；列类型仍是 `str`，不动 SQLite 现有数据 | `api/schema/personnel.py::EmployeeFieldRules` |
+
+一次完整的失败-修正链路（真实图、脚本化模型，见 `docs/tool-validation-demo.png` 与 `docs/tool-validation-demo.md`）：
+
+```
+[模型 → 工具] get_user_info {'user_name': 'jack', 'employee_id': 'abc'}
+[工具返回]    {"status": "invalid_arguments", "error": "参数 employee_id 格式错误：期望正整数（如 12），你传入的是 \"abc\"。请修正后重试。", ...}
+[模型 → 工具] get_user_info {'user_name': 'jack', 'employee_id': 1}
+[工具返回]    {"name": "jack", "employee_no": "1", ..., "status": "ok", "employee_status": 2}
+```
+
+连续三次错误时的最后一跳（不再是普通错误，而是停止猜测）：
+
+```
+[工具返回] {"status": "invalid_arguments", "error": "这个工具的调用已连续 2 次参数校验未通过。请让用户直接提供准确信息…", "retry": false}
+```
+
+演示与测试结果（同一批数据，本地可复现）：
+
+| 场景 | 结果 |
+| --- | --- |
+| 工号传成字符串 `"abc"` → 模型改用 `employee_id=1` | 结构化错误 → 重试 1 次后查询成功 |
+| 连续三次传错 `"abc"` | 第 3 次返回 `retry_exhausted`，提示转问用户，实库零查询 |
+| 查无此人 | `status=not_found`，不消耗重试次数，直接如实回答 |
+| 数据库故障（注入 `RuntimeError`） | `status=system_error`，返回「暂时不可用」，异常原文与内部路径不外泄 |
+| 单元测试 | `backend/tests/test_tool_validation.py` 32 例 + 既有回归适配，全量 102 例通过 |
+
+演示与复现：
+
+```powershell
+cd backend
+# 端到端演示（真实 agent 图，脚本化模型，离线可跑）
+uv run --frozen python -X utf8 -E tests/tool_validation_demo.py
+# 单测
+uv run --frozen python -E -m unittest discover -s tests -p "test_*.py"
+```
+
+取舍说明（如实记录）：
+
+- 原三个工具的参数里没有日期和电话，要让「日期格式错 / 电话格式错」有真实载体，日期与电话的严格校验落在员工**写**接口的 schema 上（并保持列类型为 `str`）；只读工具侧则新增 `employee_id`（正整数）与 `email`（邮箱）两种定位方式，`EmployeeRepository.get_employee_by_email` 同步补上。所有提供的标识必须指向同一个人，否则按 `not_found` 处理，不猜。
+- 成败状态用 `status` 表达（`ok / not_found / invalid_arguments / system_error`），员工自身的人事状态移到 `employee_status`，避免两个「status」互相覆盖；系统提示词已同步说明。
+- 重试计数是进程内、按 `thread_id + 工具` 维度存的（`ToolRetryTracker`），重启即清零；没有引入 Redis，单机部署够用。
+- 无关问题仍然会召回片段是亮点一遗留问题（中文提问 + 英文手册），本轮不重复处理。
+
 ## 测试
 
 回归测试使用临时数据库与本地 fake 模型，不调用付费服务。

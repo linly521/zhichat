@@ -18,6 +18,11 @@ from db.database import async_engine, create_db_and_tables
 from db.repository.integrity import PersonnelIntegrityError
 
 logger = logging.getLogger(__name__)
+# Tool-call metrics are logged at INFO; make sure they reach stderr when the app runs.
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
 
 
 @asynccontextmanager
