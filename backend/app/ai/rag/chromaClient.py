@@ -77,6 +77,23 @@ def get_vector_store(create: bool = False):
     )
 
 
+def reset_collection() -> None:
+    """Replace only the handbook collection and discard cached store wrappers."""
+    client = chromadb.PersistentClient(
+        path=str(settings.CHROMA_PATH),
+        settings=ChromaSettings(anonymized_telemetry=False),
+    )
+    get_vector_store.cache_clear()
+    try:
+        client.delete_collection(COLLECTION_NAME)
+    except chromadb.errors.NotFoundError:
+        pass
+    client.create_collection(COLLECTION_NAME, metadata={
+        PROVIDER_KEY: settings.embedding_provider,
+        MODEL_KEY: settings.EMBEDDING_MODEL,
+    })
+
+
 def document_key(document) -> str:
     """Compare old random-ID chunks and new chunks using the same identity."""
     import hashlib

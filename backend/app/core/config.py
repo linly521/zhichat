@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     RETRIEVAL_FINAL_K: int = 4
     RETRIEVAL_MIN_SIMILARITY: float = 0.35
     RETRIEVAL_CONTEXT_NEIGHBORS: int = 1
+    HANDBOOK_CHUNK_SIZE: int = 350
+    HANDBOOK_CHUNK_OVERLAP: int = 50
     RERANK_ENABLED: bool = True
     RERANK_MODEL: str = "gte-rerank-v2"
     RERANK_TIMEOUT_SECONDS: float = 15.0
@@ -53,6 +55,14 @@ class Settings(BaseSettings):
     MEMORY_BLOCK_CHAR_BUDGET: int = 1500
     MEMORY_MAX_FACTS: int = 3
     MEMORY_SUMMARY_MODEL: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def validate_handbook_chunking(self) -> "Settings":
+        if self.HANDBOOK_CHUNK_SIZE <= 0:
+            raise ValueError("HANDBOOK_CHUNK_SIZE must be greater than zero.")
+        if not 0 <= self.HANDBOOK_CHUNK_OVERLAP < self.HANDBOOK_CHUNK_SIZE:
+            raise ValueError("HANDBOOK_CHUNK_OVERLAP must be non-negative and less than HANDBOOK_CHUNK_SIZE.")
+        return self
 
     @field_validator("CHROMA_PATH", "CHECKPOINT_PATH")
     @classmethod

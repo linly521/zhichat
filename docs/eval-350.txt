@@ -1,0 +1,138 @@
+证据命中：任一给定证据子串出现在任一片段内（忽略大小写、折叠空白）。
+页码命中：任一返回片段属于任一期望页。以下 page 与期望页均为 0 基。
+精度：返回片段中落在期望页的比例，衡量无关片段占比。
+改后片段正文含同页相邻片段（RETRIEVAL_CONTEXT_NEIGHBORS=1），与喂给模型的正文一致。
+
+#1 同事的直系亲属去世，公司给几天带薪丧假？
+  期望页：[16]
+  证据命中：向量6=命中；向量4=命中；混合池=命中(10条；过滤后10条)；精排4=命中；拼接后=命中
+  页码命中：向量6=命中；拼接后=命中；精度：改前 33%（6条）→ 改后 50%（2条）
+  候选最高 cosine 相似度：0.749136
+    1. page=16, vector_score=0.749136, bm25_score=None, rerank_score=0.197968
+    2. page=17, vector_score=0.696756, bm25_score=None, rerank_score=0.195330
+
+#2 我被抽去做陪审员，那段时间工资怎么算、最多几天？
+  期望页：[15]
+  证据命中：向量6=命中；向量4=命中；混合池=命中(10条；过滤后10条)；精排4=命中；拼接后=命中
+  页码命中：向量6=命中；拼接后=命中；精度：改前 17%（6条）→ 改后 25%（4条）
+  候选最高 cosine 相似度：0.664250
+    1. page=15, vector_score=0.664250, bm25_score=None, rerank_score=0.158921
+    2. page=11, vector_score=0.567313, bm25_score=None, rerank_score=0.138319
+    3. page=16, vector_score=0.582079, bm25_score=None, rerank_score=0.122461
+    4. page=14, vector_score=0.549468, bm25_score=None, rerank_score=0.108043
+
+#3 加班费是几倍工资？周日加班呢？
+  期望页：[9, 10]
+  证据命中：向量6=命中；向量4=命中；混合池=命中(10条；过滤后10条)；精排4=命中；拼接后=命中
+  页码命中：向量6=命中；拼接后=命中；精度：改前 50%（6条）→ 改后 75%（4条）
+  候选最高 cosine 相似度：0.589255
+    1. page=10, vector_score=0.572526, bm25_score=None, rerank_score=0.184291
+    2. page=9, vector_score=0.563344, bm25_score=None, rerank_score=0.150674
+    3. page=2, vector_score=0.547254, bm25_score=None, rerank_score=0.139308
+    4. page=9, vector_score=0.589255, bm25_score=None, rerank_score=0.127361
+
+#4 全职员工第三年能休几天年假？
+  期望页：[14]
+  证据命中：向量6=命中；向量4=命中；混合池=命中(10条；过滤后10条)；精排4=命中；拼接后=命中
+  页码命中：向量6=命中；拼接后=命中；精度：改前 33%（6条）→ 改后 33%（3条）
+  候选最高 cosine 相似度：0.771770
+    1. page=14, vector_score=0.652029, bm25_score=None, rerank_score=0.450714
+    2. page=15, vector_score=0.687084, bm25_score=None, rerank_score=0.186530
+    3. page=13, vector_score=0.669000, bm25_score=None, rerank_score=0.167282
+
+#5 病假每月能攒多少，最多能累积多少？
+  期望页：[14]
+  证据命中：向量6=命中；向量4=命中；混合池=命中(10条；过滤后10条)；精排4=命中；拼接后=命中
+  页码命中：向量6=命中；拼接后=命中；精度：改前 67%（6条）→ 改后 75%（4条）
+  候选最高 cosine 相似度：0.656279
+    1. page=14, vector_score=0.648658, bm25_score=None, rerank_score=0.164700
+    2. page=14, vector_score=0.557650, bm25_score=None, rerank_score=0.154998
+    3. page=2, vector_score=0.551453, bm25_score=None, rerank_score=0.134973
+    4. page=14, vector_score=0.566810, bm25_score=None, rerank_score=0.134052
+
+#6 参加退休计划有什么年龄和工龄要求？
+  期望页：[12]
+  证据命中：向量6=命中；向量4=命中；混合池=命中(10条；过滤后10条)；精排4=命中；拼接后=命中
+  页码命中：向量6=命中；拼接后=命中；精度：改前 50%（6条）→ 改后 50%（2条）
+  候选最高 cosine 相似度：0.681653
+    1. page=12, vector_score=0.681653, bm25_score=None, rerank_score=0.225662
+    2. page=2, vector_score=0.554578, bm25_score=None, rerank_score=0.149556
+
+#7 How are Election Day poll workers paid?
+  期望页：[15, 16]
+  证据命中：向量6=命中；向量4=命中；混合池=命中(15条；过滤后15条)；精排4=命中；拼接后=命中
+  页码命中：向量6=命中；拼接后=命中；精度：改前 67%（6条）→ 改后 100%（2条）
+  候选最高 cosine 相似度：0.770950
+    1. page=16, vector_score=0.770950, bm25_score=18.478280, rerank_score=0.883308
+    2. page=15, vector_score=0.579686, bm25_score=14.805821, rerank_score=0.243656
+
+#8 Is there a tax deferred annuity plan via payroll deduction?
+  期望页：[13]
+  证据命中：向量6=命中；向量4=命中；混合池=命中(16条；过滤后14条)；精排4=命中；拼接后=命中
+  页码命中：向量6=命中；拼接后=命中；精度：改前 17%（6条）→ 改后 50%（2条）
+  候选最高 cosine 相似度：0.772128
+    1. page=13, vector_score=0.772128, bm25_score=29.454451, rerank_score=0.768878
+    2. page=2, vector_score=0.575065, bm25_score=4.540165, rerank_score=0.187913
+
+#9 辞职要提前多久给书面通知？
+  期望页：[19]
+  证据命中：向量6=命中；向量4=命中；混合池=命中(10条；过滤后10条)；精排4=命中；拼接后=命中
+  页码命中：向量6=命中；拼接后=命中；精度：改前 17%（6条）→ 改后 25%（4条）
+  候选最高 cosine 相似度：0.775922
+    1. page=19, vector_score=0.775922, bm25_score=None, rerank_score=0.438570
+    2. page=18, vector_score=0.638569, bm25_score=None, rerank_score=0.161821
+    3. page=9, vector_score=0.626348, bm25_score=None, rerank_score=0.151804
+    4. page=16, vector_score=0.642951, bm25_score=None, rerank_score=0.137924
+
+#10 人事档案里存些什么，谁能查？
+  期望页：[21]
+  证据命中：向量6=命中；向量4=命中；混合池=命中(10条；过滤后10条)；精排4=命中；拼接后=命中
+  页码命中：向量6=命中；拼接后=命中；精度：改前 50%（6条）→ 改后 100%（4条）
+  候选最高 cosine 相似度：0.644400
+    1. page=21, vector_score=0.614837, bm25_score=None, rerank_score=0.195784
+    2. page=21, vector_score=0.644400, bm25_score=None, rerank_score=0.180672
+    3. page=21, vector_score=0.541030, bm25_score=None, rerank_score=0.150543
+    4. page=21, vector_score=0.547882, bm25_score=None, rerank_score=0.149818
+
+汇总：改前（向量 6 条）证据 10/10，页码 10/10，平均精度 40%；
+      改后（混合 + 精排 + 拼接 10 问）证据 10/10，页码 10/10，平均精度 58%。
+
+--- 无关问题（手册里没有答案，正确行为是明确说没找到）---
+年会在哪个酒店办？
+  改前返回 6 条；改后返回 4 条；最高 cosine=0.480448
+公司食堂几点开饭？
+  改前返回 6 条；改后返回 4 条；最高 cosine=0.598094
+Does the company provide parking spaces or a commuter shuttle bus?
+  改前返回 6 条；改后返回 4 条；最高 cosine=0.519789
+改后拒答 0/3。
+
+可直接粘贴到 README 的 Markdown 表格：
+
+| # | 问题 | 改前证据 | 改前页码 | 改前精度 | 改后证据 | 改后页码 | 改后精度 | 改后条数 |
+| --- | --- | --- | --- | ---: | --- | --- | ---: | ---: |
+| 1 | 同事的直系亲属去世，公司给几天带薪丧假？ | 命中 | 命中 | 33% | 命中 | 命中 | 50% | 2 |
+| 2 | 我被抽去做陪审员，那段时间工资怎么算、最多几天？ | 命中 | 命中 | 17% | 命中 | 命中 | 25% | 4 |
+| 3 | 加班费是几倍工资？周日加班呢？ | 命中 | 命中 | 50% | 命中 | 命中 | 75% | 4 |
+| 4 | 全职员工第三年能休几天年假？ | 命中 | 命中 | 33% | 命中 | 命中 | 33% | 3 |
+| 5 | 病假每月能攒多少，最多能累积多少？ | 命中 | 命中 | 67% | 命中 | 命中 | 75% | 4 |
+| 6 | 参加退休计划有什么年龄和工龄要求？ | 命中 | 命中 | 50% | 命中 | 命中 | 50% | 2 |
+| 7 | How are Election Day poll workers paid? | 命中 | 命中 | 67% | 命中 | 命中 | 100% | 2 |
+| 8 | Is there a tax deferred annuity plan via payroll deduction? | 命中 | 命中 | 17% | 命中 | 命中 | 50% | 2 |
+| 9 | 辞职要提前多久给书面通知？ | 命中 | 命中 | 17% | 命中 | 命中 | 25% | 4 |
+| 10 | 人事档案里存些什么，谁能查？ | 命中 | 命中 | 50% | 命中 | 命中 | 100% | 4 |
+| 合计 | 10 个问题 | 10/10 | 10/10 | 40% | 10/10 | 10/10 | 58% | — |
+
+| 阶段 | 证据命中 | 说明 |
+| --- | ---: | --- |
+| 向量 top6（改前） | 10/10 | 单路向量召回，无相关性判断 |
+| 向量 top4（同预算对照） | 10/10 | 只把条数压到 4，验证条数差异 |
+| 混合召回池 | 10/10 | 向量 top10 + BM25 top10 去重后，过滤前 |
+| 相似度过滤后 | 10/10 | cosine < 0.35 丢弃 |
+| rerank 精排 top4 | 10/10 | gte-rerank-v2 重排后取前 4 |
+| 精排 + 同页相邻拼接 | 10/10 | 最终喂给模型的手册片段 |
+
+| 无关问题 | 改前返回条数 | 改后返回条数 | 改后最高 cosine |
+| --- | ---: | ---: | ---: |
+| 年会在哪个酒店办？ | 6 | 4 | 0.480448 |
+| 公司食堂几点开饭？ | 6 | 4 | 0.598094 |
+| Does the company provide parking spaces or a commuter shuttle bus? | 6 | 4 | 0.519789 |

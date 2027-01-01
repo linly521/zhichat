@@ -9,12 +9,12 @@ from threading import Lock
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from langchain_core.documents import Document
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pydantic import BaseModel, Field, field_validator
 from pypdf import PdfReader
 from starlette.concurrency import run_in_threadpool
 
 from ai.rag import chromaClient as rag
+from ai.rag import handbook_chunking
 from ai.rag.hybrid_retrieval import aretrieve_handbook
 from core.config import BACKEND_DIR
 
@@ -93,7 +93,7 @@ def extract_chunks(filename: str, content: bytes):
                  for index, page in enumerate(reader.pages)]
     else:
         pages = [Document(page_content=content.decode("utf-8-sig"), metadata={"source": filename})]
-    chunks = RecursiveCharacterTextSplitter(chunk_size=100, chunk_overlap=20).split_documents(pages)
+    chunks = handbook_chunking.split_documents(pages)
     return [chunk for chunk in chunks if chunk.page_content.strip()]
 
 

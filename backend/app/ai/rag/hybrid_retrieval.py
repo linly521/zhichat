@@ -133,7 +133,7 @@ def _first_row(data: dict, key: str) -> list:
 
 
 def _stitch_text(chunk: RetrievedChunk, index: _BM25Index | None) -> str:
-    """Join same-page neighbours so a sentence sliced at 100 characters reads whole again."""
+    """Join same-page neighbours so a sentence split across short slices reads whole again."""
     window = settings.RETRIEVAL_CONTEXT_NEIGHBORS
     position = index.positions.get(chunk.id) if index is not None and window > 0 else None
     if position is None:
@@ -170,7 +170,7 @@ def _rerank(query: str, candidates: list[_Candidate], final_k: int,
             },
             json={
                 "model": settings.RERANK_MODEL,
-                # Score the stitched passage: a 100-character slice hides the answer from the model.
+                # Score the stitched passage: a short slice hides the answer from the model.
                 "input": {"query": query, "documents": documents},
                 "parameters": {"return_documents": False, "top_n": min(final_k, len(candidates))},
             },
